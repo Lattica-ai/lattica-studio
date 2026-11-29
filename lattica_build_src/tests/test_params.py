@@ -62,7 +62,7 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
 
 
 def _boot_params(q_list, real_boot, slim_boot):
-    boot = BootstrappingParams.for_slot_counts(real_boot, slim_boot, {2 ** 15})
+    boot = BootstrappingParams.for_slot_counts(real_boot, slim_boot, {2 ** 15}, n=2 ** 16)
     return HomParams.from_dict({**HomParams(n=2 ** 16, full_q_list_precision=q_list, pt_scale=2 ** 30,
                                             num_special_primes=7, real_boot=real_boot, slim_boot=slim_boot,
                                             n_slots=2 ** 15).to_dict(),
