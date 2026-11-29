@@ -2,12 +2,13 @@ import pytest
 import numpy as np
 
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
+from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
-from lattica_build.params.level_and_scale_tracing import ModulusChain, _get_config_for_row_or_col
+from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
 from lattica_build.params.params import HomParams
 
 
@@ -69,21 +70,21 @@ def _boot_params(q_list, real_boot, slim_boot):
                                 'boot_cts_scale': boot.cts_scale, 'boot_lcr_first_cts': False})
 
 
-def _drop_levels(mod_chain, rows, sections, dropped):
-    """Rescale rows (the active rows, in limb order) by every prime of sections, each under its own budget (None
-    for the pipeline's, as the pipeline's ops rescale), recording the limb each drop takes: (relative row, the
-    number of limbs). Returns the rows left."""
-    cols = [mod_chain.full_active_cols[row].tolist() for row in rows]
+def _drop_levels(params, rows, sections):
+    """Rescales a value on rows (its active rows, in limb order) by every prime of sections, each under its own
+    budget (None for the pipeline's, as the pipeline's ops rescale). Returns the rows left and whether every rescale
+    dropped the leading row."""
+    mod_chain = params.mod_chain
+    value = HomValue(tensor_shape=(1,), active_rows=list(rows),
+                     active_cols=[mod_chain.full_active_cols[row].tolist() for row in rows])
+    leading = True
     for section in sections:
         budget = None if section == "pipeline" else mod_chain.section_rows[section]
         for _ in range(sum(len(mod_chain.full_q_list[row]) for row in mod_chain.section_rows[section])):
-            rel_row, drop_cols, _ = _get_config_for_row_or_col(mod_chain, rows, cols, budget)
-            dropped.append((rel_row, len(rows)))
-            if drop_cols is None:
-                rows, cols = rows[:rel_row] + rows[rel_row + 1:], cols[:rel_row] + cols[rel_row + 1:]
-            else:
-                cols[rel_row] = [0 if col in drop_cols else on for col, on in enumerate(cols[rel_row])]
-    return rows
+            first = value.active_rows[0]
+            value = infer_optional_modswitch(params, value, True, budget, op_scale_up=None)
+            leading &= mod_chain.drop_order[-1] == first
+    return value.active_rows, leading
 
 
 @pytest.mark.parametrize("real_boot", [True, False], ids=["real", "complex"])
@@ -91,25 +92,23 @@ def _drop_levels(mod_chain, rows, sections, dropped):
 def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(q_list, real_boot):
     """A ciphertext's limbs are its active rows in chain order. ModRaise raises to every row but the special primes;
     CtS, EvalMod and StC rescale within their own rows, then the pipeline's ops within any: each drop is of the
-    first active row, so a level drop is a slice of the limb axis, not a gather."""
+    first active row."""
     params = _boot_params(q_list, real_boot, slim_boot=False)
-    mod_chain = ModulusChain(params)
+    mod_chain = params.mod_chain = ModulusChain(params)
     raised = [row for name, rows in mod_chain.section_rows.items() if name != "special_primes" for row in rows]
     assert raised == sorted(raised) and raised[-1] == mod_chain.section_rows["boot_base"][0]
-    dropped = []
-    left = _drop_levels(mod_chain, raised, ["boot_cts", "boot_eval", "boot_stc", "pipeline"], dropped)
+    left, leading = _drop_levels(params, raised, ["boot_cts", "boot_eval", "boot_stc", "pipeline"])
     assert left == mod_chain.section_rows["boot_base"]
-    assert all(rel_row == 0 for rel_row, _ in dropped)
+    assert leading
 
 
 def test_slim_bootstrap_rescales_drop_the_leading_limb():
     """SLIM: the input holds the pipeline's rows, the StC's and q0; the pipeline's ops consume theirs, then the StC
     its own, all leading limbs; after ModRaise, CtS and EvalMod theirs, then the pipeline's ops theirs."""
     params = _boot_params(((40,),) * 4, real_boot=True, slim_boot=True)
-    mod_chain = ModulusChain(params)
-    dropped = []
-    left = _drop_levels(mod_chain, mod_chain.get_init_rows(params), ["pipeline", "boot_stc"], dropped)
+    mod_chain = params.mod_chain = ModulusChain(params)
+    left, leading_before = _drop_levels(params, mod_chain.get_init_rows(params), ["pipeline", "boot_stc"])
     assert left == mod_chain.section_rows["boot_base"]
     raised = [row for name, rows in mod_chain.section_rows.items() if name != "special_primes" for row in rows]
-    _drop_levels(mod_chain, raised, ["boot_cts", "boot_eval", "pipeline"], dropped)
-    assert all(rel_row == 0 for rel_row, _ in dropped)
+    _, leading_after = _drop_levels(params, raised, ["boot_cts", "boot_eval", "pipeline"])
+    assert leading_before and leading_after

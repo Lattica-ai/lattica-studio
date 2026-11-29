@@ -24,9 +24,9 @@ BOOT_CONFIGURATION = {
     # every slot count measured (2**15 to 2**9); the others take theirs from BOOT_PARAMS_PER_N_SLOTS.
     'log_delta_slim' : 12,
 
-    # SubSum stage size cap and the DFTs' baby-step/giant-step ratio. On an RTX 5090, 8 is
-    # 2.8% faster than 4 at 2**15 slots and 0.7% at 2**14 for 0.66 and 0.33 GiB more peak
-    # memory, the same at 2**13 and 2**10, and 5% slower at 2**12.
+    # SubSum stage size cap and the DFTs' baby-step/giant-step ratio. 8 puts the 31-32 diagonal
+    # factors on 16x2 grids (one giant step) rather than 8x4 (three), since a giant step costs
+    # several baby steps.
     'subsum_max_stage_size' : 8,
     'baby_giant_ratio' : 8,
 }
@@ -150,9 +150,9 @@ class BootstrappingParams:
 
         A ciphertext's limbs are its active rows in row order, and a rescale drops the first active row of its rows
         budget. So each section comes before every row still active while it is consumed: every rescale then
-        drops the leading limb, and a level drop is a slice view rather than a gather. After ModRaise the
-        bootstrap consumes its CtS rows, then its EvalMod rows, then (StC last) its StC rows; the pipeline's are
-        consumed after that, and q0 stays last. SLIM's StC runs on the input, after the pipeline's rows."""
+        drops the leading limb. After ModRaise the bootstrap consumes its CtS rows, then its EvalMod rows, then
+        (StC last) its StC rows; the pipeline's are consumed after that, and q0 stays last. SLIM's StC runs on the
+        input, after the pipeline's rows."""
         pipeline = ("pipeline", pipeline_q_list_precision)
         stc = ("boot_stc", self.stc_q_list_precision)
         consumed = [pipeline, stc] if self.slim_boot else [stc, pipeline]
