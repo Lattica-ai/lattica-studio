@@ -24,9 +24,9 @@ BOOT_CONFIGURATION = {
     # every slot count measured (2**15 to 2**9); the others take theirs from BOOT_PARAMS_PER_N_SLOTS.
     'log_delta_slim' : 12,
 
-    # SubSum stage size cap and the DFTs' baby-step/giant-step ratio. On an RTX 5090, 8 is
-    # 2.8% faster than 4 at 2**15 slots and 0.7% at 2**14 for 0.66 and 0.33 GiB more peak
-    # memory, the same at 2**13 and 2**10, and 5% slower at 2**12.
+    # SubSum stage size cap and the DFTs' baby-step/giant-step ratio. 8 puts the 31-32 diagonal
+    # factors on 16x2 grids (one giant step) rather than 8x4 (three), since a giant step costs
+    # several baby steps.
     'subsum_max_stage_size' : 8,
     'baby_giant_ratio' : 8,
 }
@@ -126,8 +126,8 @@ class BootstrappingParams:
         fewest special primes with more bits than those rows, so its key switch noise, about N * sigma * Q / P, is a
         few bits that the rescale after the relinearization divides away. e is the first level where the rows and
         primes fit MAX_LOG_QP_128. The chain's special primes past num_special_primes are only this key's.
-        chain_sections: the chain's ciphertext sections (chain_sections). None if no level both fits and needs
-        more than one digit of the square key, or if n has no bound."""
+        chain_sections: the chain's ciphertext sections in chain order, (name, q_list_precision). None if no level
+        both fits and needs more than one digit of the square key, or if n has no bound."""
         if n not in MAX_LOG_QP_128 or num_special_primes == 0:
             return None
         names = [name for name, _ in chain_sections]
@@ -173,19 +173,14 @@ class BootstrappingParams:
         q, r = divmod(log_n_slots, n_levels)
         return (q + 1,) * r + (q,) * (n_levels - r)
 
-    def chain_sections(self, pipeline_q_list_precision) -> list[tuple[str, tuple]]:
-        """The chain's ciphertext sections, (name, q_list_precision), in row order.
-
-        A ciphertext's limbs are its active rows in row order, and a rescale drops the first active row of its rows
-        budget. So each section comes before every row still active while it is consumed: every rescale then
-        drops the leading limb, and a level drop is a slice view rather than a gather. After ModRaise the
-        bootstrap consumes its CtS rows, then its EvalMod rows, then (StC last) its StC rows; the pipeline's are
-        consumed after that, and q0 stays last. SLIM's StC runs on the input, after the pipeline's rows."""
-        pipeline = ("pipeline", pipeline_q_list_precision)
-        stc = ("boot_stc", self.stc_q_list_precision)
-        consumed = [pipeline, stc] if self.slim_boot else [stc, pipeline]
-        return ([("boot_cts", self.cts_q_list_precision), ("boot_eval", self.eval_mod_q_list_precision)]
-                + consumed + [("boot_base", ((self.q_base_precision,),))])
+    def chain_sections(self) -> tuple[list, list]:
+        """The bootstrap's sections, (name, q_list_precision), before the pipeline's in the chain and after it. The
+        chain is in the order the rescales consume it, so each rescale drops the first active row: CtS, EvalMod and
+        StC, then the pipeline's, then q0. SLIM's StC runs on its input, so it comes after the pipeline's."""
+        stc = [("boot_stc", self.stc_q_list_precision)]
+        before = [("boot_cts", self.cts_q_list_precision), ("boot_eval", self.eval_mod_q_list_precision)]
+        after = [("boot_base", ((self.q_base_precision,),))]
+        return (before, stc + after) if self.slim_boot else (before + stc, after)
 
     def log_delta_for(self, n_slots: int) -> int:
         """The headroom q0/|m| of a bootstrap of n_slots slots: SLIM's own (its EvalMod sees the slots),
