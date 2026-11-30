@@ -24,10 +24,11 @@ BOOT_CONFIGURATION = {
     # every slot count measured (2**15 to 2**9); the others take theirs from BOOT_PARAMS_PER_N_SLOTS.
     'log_delta_slim' : 12,
 
-    # SubSum stage size cap and the DFTs' baby-step/giant-step ratio. 4 puts the 15-16
-    # diagonal factors on 8x2 grids (one giant step) rather than 4x4 (three).
+    # SubSum stage size cap and the DFTs' baby-step/giant-step ratio. 8 puts the 31-32 diagonal
+    # factors on 16x2 grids (one giant step) rather than 8x4 (three), since a giant step costs
+    # several baby steps.
     'subsum_max_stage_size' : 8,
-    'baby_giant_ratio' : 4,
+    'baby_giant_ratio' : 8,
 }
 
 # Per number of slots, by log2(n_slots): the StC split of the log2(n_slots) FFT stages
@@ -50,8 +51,8 @@ BOOT_PARAMS_PER_N_SLOTS = {
     11: ((3, 3, 5), 46, 6),
     12: ((3, 3, 3, 3), 45, 6),
     13: ((3, 3, 3, 4), 46, 5),
-    14: ((3, 3, 3, 5), 47, 5),
-    15: ((3, 3, 4, 5), 47, 4),
+    14: ((3, 3, 4, 4), 47, 5),
+    15: ((3, 4, 4, 4), 47, 4),
 }
 
 
@@ -143,6 +144,15 @@ class BootstrappingParams:
                 f"bootstrapping {n_slots} slots needs log2(n_slots) >= the {self.dft_levels} DFT levels")
         q, r = divmod(log_n_slots, n_levels)
         return (q + 1,) * r + (q,) * (n_levels - r)
+
+    def chain_sections(self) -> tuple[list, list]:
+        """The bootstrap's sections, (name, q_list_precision), before the pipeline's in the chain and after it. The
+        chain is in the order the rescales consume it, so each rescale drops the first active row: CtS, EvalMod and
+        StC, then the pipeline's, then q0. SLIM's StC runs on its input, so it comes after the pipeline's."""
+        stc = [("boot_stc", self.stc_q_list_precision)]
+        before = [("boot_cts", self.cts_q_list_precision), ("boot_eval", self.eval_mod_q_list_precision)]
+        after = [("boot_base", ((self.q_base_precision,),))]
+        return (before, stc + after) if self.slim_boot else (before + stc, after)
 
     def log_delta_for(self, n_slots: int) -> int:
         """The headroom q0/|m| of a bootstrap of n_slots slots: SLIM's own (its EvalMod sees the slots),
