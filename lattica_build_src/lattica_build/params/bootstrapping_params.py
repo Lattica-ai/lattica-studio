@@ -145,19 +145,14 @@ class BootstrappingParams:
         q, r = divmod(log_n_slots, n_levels)
         return (q + 1,) * r + (q,) * (n_levels - r)
 
-    def chain_sections(self, pipeline_q_list_precision) -> list[tuple[str, tuple]]:
-        """The chain's ciphertext sections, (name, q_list_precision), in row order.
-
-        A ciphertext's limbs are its active rows in row order, and a rescale drops the first active row of its rows
-        budget. So each section comes before every row still active while it is consumed: every rescale then
-        drops the leading limb. After ModRaise the bootstrap consumes its CtS rows, then its EvalMod rows, then
-        (StC last) its StC rows; the pipeline's are consumed after that, and q0 stays last. SLIM's StC runs on the
-        input, after the pipeline's rows."""
-        pipeline = ("pipeline", pipeline_q_list_precision)
-        stc = ("boot_stc", self.stc_q_list_precision)
-        consumed = [pipeline, stc] if self.slim_boot else [stc, pipeline]
-        return ([("boot_cts", self.cts_q_list_precision), ("boot_eval", self.eval_mod_q_list_precision)]
-                + consumed + [("boot_base", ((self.q_base_precision,),))])
+    def chain_sections(self) -> tuple[list, list]:
+        """The bootstrap's sections, (name, q_list_precision), before the pipeline's in the chain and after it. The
+        chain is in the order the rescales consume it, so each rescale drops the first active row: CtS, EvalMod and
+        StC, then the pipeline's, then q0. SLIM's StC runs on its input, so it comes after the pipeline's."""
+        stc = [("boot_stc", self.stc_q_list_precision)]
+        before = [("boot_cts", self.cts_q_list_precision), ("boot_eval", self.eval_mod_q_list_precision)]
+        after = [("boot_base", ((self.q_base_precision,),))]
+        return (before, stc + after) if self.slim_boot else (before + stc, after)
 
     def log_delta_for(self, n_slots: int) -> int:
         """The headroom q0/|m| of a bootstrap of n_slots slots: SLIM's own (its EvalMod sees the slots),
