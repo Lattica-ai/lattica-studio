@@ -8,7 +8,7 @@ from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
 
-from lattica_build.params.bootstrapping_params import DIGIT_HEADROOM_BITS, MAX_LOG_QP_128
+from lattica_build.params.bootstrapping_params import DIGIT_HEADROOM_BITS, MAX_LOG_QP_128, MAX_LOG_QP_128_SK_HW
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
 
@@ -34,13 +34,13 @@ class ModulusChain():
         self.mod_chain_sections = before + [("pipeline", pipeline_q_list)] + after
         num_special_primes = hom_params.num_special_primes
         max_log_qp = MAX_LOG_QP_128.get(hom_params.n)
-        if num_special_primes > 0 and max_log_qp is not None:
-            # A square key has the special primes its relinearizations' digits need, and the fewest digits a level
-            # can have within the 128-bit bound is what sets them. One digit takes the most. s special primes of b
-            # bits hold a level of up to b s - h bits in one digit, h being DIGIT_HEADROOM_BITS, and a level takes s
-            # of them only above b (s - 1) - h bits, so b (s - 1) - h + b s <= max_log_qp. The whole chain needs no
-            # more than (its bits + h) / b, rounded up. The chain holds that many special primes; the other keys use
-            # the first num_special_primes.
+        bound_holds = hom_params.sk_hw == 0 or hom_params.sk_hw >= MAX_LOG_QP_128_SK_HW
+        if num_special_primes > 0 and max_log_qp is not None and bound_holds:
+            # At a ring dimension with a 128-bit bound that holds for the secret key, the chain holds the most special
+            # primes a key of one digit can have within the bound. s special primes of b bits hold a digit of up to
+            # b s - h bits, h being DIGIT_HEADROOM_BITS, and only a digit of more than b (s - 1) - h bits needs all s,
+            # so b (s - 1) - h + b s <= max_log_qp. The whole chain in one digit needs no more than (its bits + h) / b,
+            # rounded up. The chain never holds fewer special primes than hom_params asks for.
             bits = hom_params.special_prime_bits
             q_bits = sum(row[0] for _, q_list in self.mod_chain_sections for row in q_list)
             one_digit = min((max_log_qp + bits + DIGIT_HEADROOM_BITS) // (2 * bits),
