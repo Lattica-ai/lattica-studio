@@ -8,7 +8,7 @@ from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
 
-from lattica_build.params.bootstrapping_params import MAX_LOG_QP_128, SPECIAL_PRIME_BITS
+from lattica_build.params.bootstrapping_params import MAX_LOG_QP_128, MAX_LOG_QP_128_SK_HW, SPECIAL_PRIME_BITS
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
 
@@ -26,11 +26,13 @@ class ModulusChain():
         self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
         num_special_primes = hom_params.num_special_primes
         max_log_qp = MAX_LOG_QP_128.get(hom_params.n)
-        if num_special_primes > 0 and max_log_qp is not None:
-            # A square key has the special primes its relinearizations' digits need, and the fewest digits a level
-            # can have within the 128-bit bound is what sets them. One digit takes the most: s special primes for a
-            # level of at least 61 (s - 1) bits, so 61 (s - 1) + 61 s <= max_log_qp, and no more than the whole chain
-            # needs. The chain holds that many special primes; the other keys use the first num_special_primes.
+        bound_holds = hom_params.sk_hw == 0 or hom_params.sk_hw >= MAX_LOG_QP_128_SK_HW
+        if num_special_primes > 0 and max_log_qp is not None and bound_holds:
+            # At a ring dimension with a 128-bit bound that holds for the secret key, the chain holds the most special
+            # primes a key of one digit can have within the bound. s special primes hold a digit of up to 61 s bits,
+            # and only a digit of more than 61 (s - 1) bits needs all s, so 61 (s - 1) + 61 s <= max_log_qp. The
+            # whole chain in one digit needs no more than one special prime per 61 bits of it, plus one. The chain
+            # never holds fewer special primes than hom_params asks for.
             q_bits = sum(row[0] for _, q_list in self.mod_chain_sections for row in q_list)
             one_digit = min((max_log_qp + SPECIAL_PRIME_BITS) // (2 * SPECIAL_PRIME_BITS),
                             q_bits // SPECIAL_PRIME_BITS + 1)

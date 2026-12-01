@@ -64,6 +64,8 @@ LCR_MIN_SPECIAL_BITS = 170
 # The most bits of log QP any key may have for 128-bit security under the secret key (hamming weight 192), by ring
 # dimension: the lattice estimator's limits, where the cheapest attack is the sparse-secret hybrid.
 MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 809, 2 ** 16: 1638}
+# MAX_LOG_QP_128 holds for a secret key of at least this hamming weight, and for a dense one (sk_hw 0).
+MAX_LOG_QP_128_SK_HW = 192
 SPECIAL_PRIME_BITS = 61
 
 

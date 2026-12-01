@@ -163,9 +163,9 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
     switch uses only the special primes its own largest digit needs.
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
-  - At a ring dimension with a known 128-bit bound, each relinearization uses the fewest digits a key within that
-    bound allows at its level, then the fewest special primes for that many digits. The chain holds as many special
-    primes as one digit can take (`ModulusChain`), and the other keys use the first `num_special_primes`.
+  - At a ring dimension with a known 128-bit bound (`MAX_LOG_QP_128`) that holds for the secret key, the chain
+    holds as many special primes as a key of one digit can have within that bound (`ModulusChain`). It then has more
+    than `num_special_primes`, which still sets `g_base_bits`.
 
 Pick decomposition settings with your backend performance profile in mind.
 
