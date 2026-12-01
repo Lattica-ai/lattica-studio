@@ -30,10 +30,8 @@ class ModulusChain():
 
     def _set_pipeline_sections(self, hom_params):
         boot_params = hom_params.boot_params
-        if boot_params is None:
-            self.mod_chain_sections = [["pipeline", hom_params.full_q_list_precision]]
-        else:
-            self.mod_chain_sections = [list(s) for s in boot_params.chain_sections(hom_params.full_q_list_precision)]
+        before, after = ([], []) if boot_params is None else boot_params.chain_sections()
+        self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
         num_special_primes = hom_params.num_special_primes
         # EvalMod's one-digit relinearization key, (e, s) or None (BootstrappingParams.one_digit_relin_key); its special
         # primes follow the square key's
@@ -105,10 +103,10 @@ class ModulusChain():
         if params.num_init_rows is not None:
             # num_init_rows counts from the bottom of the chain: the last pipeline rows
             active_rows = active_rows[len(active_rows) - params.num_init_rows:]
-        active_rows += self.section_rows["boot_base"]
         if params.boot_params.slim_boot:
             active_rows += self.section_rows["boot_stc"]
-        return sorted(active_rows)   # a ciphertext's limbs are its rows in chain order
+        active_rows += self.section_rows["boot_base"]
+        return active_rows
 
 
 def init_active_rows_cols(hom_params):
