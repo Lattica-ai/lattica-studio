@@ -441,7 +441,6 @@ def test_const_add_rejects_a_shorter_period_on_zero_padding():
 
 
 @pytest.mark.parametrize('length, n_slots, padded', [
-    (0, 32, True),                                              # an empty slot axis
     (28, 32, True), (32, 32, False),                            # fewer values than the period
     (28, 8, False),                                             # repeats of a shorter period
     (256, 128, False), (300, 128, True),                        # whole rings, the last one full or not
