@@ -20,18 +20,9 @@ class ModulusChain():
         self.drop_order = []
 
     def _set_pipeline_sections(self, hom_params):
-        self.mod_chain_sections = []
-        self.mod_chain_sections.append(
-            ["pipeline", hom_params.full_q_list_precision]
-        )
         boot_params = hom_params.boot_params
-        if boot_params is not None:
-            self.mod_chain_sections.extend([
-                ["boot_cts",  boot_params.cts_q_list_precision],
-                ["boot_eval", boot_params.eval_mod_q_list_precision],
-                ["boot_stc",  boot_params.stc_q_list_precision],
-                ["boot_base", ((boot_params.q_base_precision,),)]
-            ])
+        before, after = ([], []) if boot_params is None else boot_params.chain_sections()
+        self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
         self.mod_chain_sections.append(
             ["special_primes", ((61,),) * hom_params.num_special_primes],
         )
@@ -90,9 +81,9 @@ class ModulusChain():
         if params.num_init_rows is not None:
             # num_init_rows counts from the bottom of the chain: the last pipeline rows
             active_rows = active_rows[len(active_rows) - params.num_init_rows:]
-        active_rows += self.section_rows["boot_base"]
         if params.boot_params.slim_boot:
             active_rows += self.section_rows["boot_stc"]
+        active_rows += self.section_rows["boot_base"]
         return active_rows
 
 

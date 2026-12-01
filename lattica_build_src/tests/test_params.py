@@ -5,12 +5,14 @@ import pytest
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
+from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
+from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
 from lattica_build.params.params import HomParams
 
 
@@ -74,7 +76,7 @@ def test_custom_input_n_slots_is_checked_when_serializing(n_slots, message):
 
 @pytest.mark.parametrize("n, slot_counts, special_bits, lcr", [
     (2 ** 16, {2 ** 15}, 3 * 61, True),
-    (2 ** 16, {2 ** 14, 2 ** 13, 2 ** 12}, 3 * 61, True),     # sparse: 64 terms each
+    (2 ** 16, {2 ** 14, 2 ** 13, 2 ** 12}, 3 * 61, True),     # sparse: 32 to 64 terms
     (2 ** 16, {2 ** 14, 2 ** 11}, 3 * 61, False),             # 2**11: 32 diagonals x 16 trace rotations
     (2 ** 16, {2 ** 15}, 2 * 61, False),                      # two special primes: the keys' noise is too large
     (2 ** 13, {2 ** 12, 2 ** 11}, 3 * 61, False),             # few enough terms, but 2**11 has one DFT level fewer
@@ -95,3 +97,35 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert d["boot_lcr_first_cts"] == lcr
     back = HomParams.from_dict({**d, "bootstrapping": True})
     assert back.boot_params.lcr_first_cts == lcr
+
+
+@pytest.mark.parametrize("slim_boot, q_list", [
+    (False, ((60, 30),) * 3 + ((30,),)), (False, ((40,),) * 4), (True, ((40,),) * 4)],
+    ids=["two_prime_rows", "one_prime_rows", "slim"])
+def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_boot, q_list):
+    """A ciphertext's limbs are its active rows in chain order. ModRaise raises to every row but the special primes;
+    CtS, EvalMod and StC rescale within their own rows, then the pipeline's ops within any. SLIM's input holds the
+    pipeline's rows, the StC's and q0, and the pipeline's ops, then the StC, consume theirs before ModRaise. Each
+    drop is of the first active row, and each phase consumes exactly its sections' rows."""
+    boot = BootstrappingParams.for_slot_counts(True, slim_boot, {2 ** 15}, n=2 ** 16)
+    params = HomParams.from_dict({**HomParams(n=2 ** 16, full_q_list_precision=q_list, pt_scale=2 ** 30,
+                                              num_special_primes=7, slim_boot=slim_boot, n_slots=2 ** 15).to_dict(),
+                                  'bootstrapping': True, 'boot_dft_levels': boot.dft_levels,
+                                  'boot_cts_scale': boot.cts_scale, 'boot_lcr_first_cts': False})
+    mod_chain = params.mod_chain = ModulusChain(params)
+    rows = mod_chain.section_rows
+    raised = [row for name in rows if name != "special_primes" for row in rows[name]]
+    phases = [(raised, ["boot_cts", "boot_eval", "boot_stc", "pipeline"])]
+    if slim_boot:
+        phases = [(mod_chain.get_init_rows(params), ["pipeline", "boot_stc"]),
+                  (raised, ["boot_cts", "boot_eval", "pipeline"])]
+    for start, sections in phases:
+        value = HomValue(tensor_shape=(1,), active_rows=list(start),
+                         active_cols=[mod_chain.full_active_cols[row].tolist() for row in start])
+        for section in sections:
+            budget = None if section == "pipeline" else rows[section]   # the pipeline's ops rescale within any row
+            for _ in range(sum(len(mod_chain.full_q_list[row]) for row in rows[section])):
+                first = value.active_rows[0]
+                value = infer_optional_modswitch(params, value, True, budget, op_scale_up=None)
+                assert mod_chain.drop_order[-1] == first
+        assert value.active_rows == [row for row in start if not any(row in rows[s] for s in sections)]
