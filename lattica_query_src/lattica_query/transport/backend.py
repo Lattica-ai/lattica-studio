@@ -1,12 +1,14 @@
 import json
 import os
 import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import PurePosixPath
 from typing import Self, TypeAlias
 
 import requests
 
-from ..errors import ProtocolError
+from ..errors import LatticaClientError, ProtocolError
 from ..logging import (
     LatticaTheme,
     OperationLog,
@@ -18,6 +20,15 @@ from .http import DEFAULT_REQUEST_TIMEOUT, HTTPTransport, RequestTimeout
 from .settings import ClientInfo, TransportConfig
 
 AppResponse: TypeAlias = str | dict
+
+# Storage serves about 100 MB/s per request, so a file goes up as several parts at a time.
+# The session keeps 10 connections to a host.
+_UPLOAD_CONCURRENCY = 10
+_PART_ATTEMPTS = 3
+# A new connection sends each block under the connect timeout, so a block is small enough for a slow link.
+_PART_READ_BLOCK = 128 * 1024
+
+
 def _format_size(file_size: int) -> str:
     if file_size >= 1024 ** 2:
         return f"{file_size / 1024 ** 2:.1f} MB"
@@ -65,6 +76,24 @@ class _UploadProgressFile:
 
     def __getattr__(self, item):
         return getattr(self._file, item)
+
+
+class _FilePart:
+    """One part of a file as a request body. Every iteration reads it again, so a failed part can be resent."""
+
+    def __init__(self, file_path: str, offset: int, size: int):
+        self._file_path = file_path
+        self._offset = offset
+        self._size = size
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __iter__(self) -> Iterator[bytes]:
+        with open(self._file_path, "rb") as file:
+            file.seek(self._offset)
+            for start in range(0, self._size, _PART_READ_BLOCK):
+                yield file.read(min(_PART_READ_BLOCK, self._size - start))
 
 
 class BackendAPI:
@@ -209,21 +238,25 @@ class BackendAPI:
             upload_params: dict | None = None,
             alert_params: dict | None = None,
     ) -> None:
-        file_key = self._upload_file(file_name, endpoint=endpoint, params=upload_params)
+        file_key, parts = self._upload_file(file_name, endpoint=endpoint, params=upload_params)
         log_status("registering upload")
-        response = self._alert_upload_complete(file_key, params=alert_params)
+        response = self._alert_upload_complete(file_key, params=alert_params, parts=parts)
         log_info(f"upload status: {response}")
 
-    def _upload_file(self, file_path: str, endpoint: str, params: dict | None = None) -> str:
+    def _upload_file(self, file_path: str, endpoint: str, params: dict | None = None) -> tuple[str, dict]:
+        """Upload the file. Returns its key and, for an upload in parts, what the backend needs to assemble them."""
         log_status("requesting upload URL")
-        upload_url, file_key = self._request_upload_target(endpoint, params)
         file_size = os.path.getsize(file_path)
+        target = self._request_upload_target(endpoint, {**(params or {}), "fileSize": file_size})
+        file_key = target["s3Key"]
+        if "partUrls" in target:
+            return file_key, self._put_upload_parts(target, file_path, file_size)
         with open(file_path, "rb") as file:
             if os.getenv("LATTICA_RUN_MODE") == "LOCAL":
                 self._post_local_upload(endpoint, file_key, file)
             else:
-                self._put_upload(upload_url, file, file_size)
-        return file_key
+                self._put_upload(target["s3Url"], file, file_size)
+        return file_key, {}
 
     def _post_local_upload(self, endpoint: str, file_key: str, stream) -> None:
         local_endpoints = {
@@ -251,17 +284,43 @@ class BackendAPI:
             self._transport.raise_response_error(response, "upload file")
         log_status("upload complete")
 
-    def _request_upload_target(self, endpoint: str, params: dict | None) -> tuple[str, str]:
+    def _request_upload_target(self, endpoint: str, params: dict | None) -> dict:
         response = self.call(endpoint, params)
         if not isinstance(response, dict):
             raise ProtocolError(endpoint, "upload URL response must be an object")
-        upload_url = response.get('s3Url')
         file_key = response.get('s3Key')
-        if not isinstance(upload_url, str) or not upload_url:
-            raise ProtocolError(endpoint, "upload URL response is missing 's3Url'")
         if not isinstance(file_key, str) or not file_key:
             raise ProtocolError(endpoint, "upload URL response is missing 's3Key'")
-        return upload_url, file_key
+        return response
+
+    def _put_upload_parts(self, target: dict, file_path: str, file_size: int) -> dict:
+        """Upload the file as the parts of a multipart upload, several at a time.
+
+        Returns the upload id and the parts' ETags, which the backend needs to assemble the file.
+        """
+        part_size, part_urls = target["partSize"], target["partUrls"]
+
+        def put_part(index: int) -> str:
+            part = _FilePart(file_path, index * part_size, min(part_size, file_size - index * part_size))
+            for attempts_left in reversed(range(_PART_ATTEMPTS)):
+                try:
+                    response = self._transport.request("PUT", part_urls[index], "upload file", data=part)
+                    if response.ok:
+                        return response.headers["ETag"]
+                    self._transport.raise_response_error(response, "upload file")
+                except LatticaClientError:
+                    if not attempts_left:
+                        raise
+                    time.sleep(1)
+
+        total_text = _format_size(file_size)
+        etags = []
+        with ThreadPoolExecutor(_UPLOAD_CONCURRENCY) as executor:
+            for etag in executor.map(put_part, range(len(part_urls))):
+                etags.append(etag)
+                log_status(f"uploading • {_format_size(min(len(etags) * part_size, file_size))}/{total_text}")
+        log_status("upload complete")
+        return {"uploadId": target["uploadId"], "etags": etags}
 
     def _put_upload(self, upload_url: str, stream, file_size: int) -> None:
         size_text = _format_size(file_size)
@@ -277,10 +336,10 @@ class BackendAPI:
             self._transport.raise_response_error(res, "upload file")
         log_status("upload complete")
 
-    def _alert_upload_complete(self, key: str, params: dict | None = None) -> str:
+    def _alert_upload_complete(self, key: str, params: dict | None = None, parts: dict | None = None) -> str:
         response = self.call(
             'api/files/upload_complete',
-            parameters={'s3Key': key, 'initContextParams': params}
+            parameters={'s3Key': key, 'initContextParams': params, **(parts or {})}
         )
         if not isinstance(response, str):
             raise ProtocolError("api/files/upload_complete", "result must be a string")
