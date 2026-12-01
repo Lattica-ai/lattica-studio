@@ -63,22 +63,19 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert back.boot_params.lcr_first_cts == lcr
 
 
-@pytest.mark.parametrize("n, num_special_primes, key", [
-    (2 ** 16, 9, (1, 14)),   # 811 bits of q left after 1 EvalMod rescale, 14 special primes: 1665 bits
-    (2 ** 16, 14, None),     # the square key's digit already holds every level past the first
-    (2 ** 10, 9, None),      # no 128-bit bound known
-], ids=["2^16", "wide-square-key", "no-bound"])
-def test_one_digit_relin_key_fits_the_128_bit_bound(n, num_special_primes, key):
-    """The REAL 2**15-slot chain with 5 x (60, 30) after the bootstrap: the one-digit key starts at the first EvalMod
-    level whose rows and special primes fit MAX_LOG_QP_128, and the chain carries its special primes after the square
-    key's."""
-    boot = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=2 ** 16, special_bits=9 * 61)
-    params = HomParams(n=n, full_q_list_precision=((60, 30),) * 5, pt_scale=2 ** 30,
-                       num_special_primes=num_special_primes)
-    params.boot_params = boot
-    mod_chain = ModulusChain(params)
-    assert boot.one_digit_relin_key(mod_chain.mod_chain_sections[:-1], num_special_primes, 61, n) == key
-    assert len(mod_chain.section_rows["special_primes"]) == (num_special_primes if key is None else key[1])
+@pytest.mark.parametrize("n, bootstrap, q_list, num_special_primes, expected", [
+    (2 ** 16, True, ((60, 30),) * 5, 9, 14),     # one digit takes up to (1683 + 61 + 8) // 122 = 14 special primes
+    (2 ** 16, True, ((60, 30),) * 5, 15, 15),    # never fewer than the other keys use
+    (2 ** 15, False, ((60,),) * 5, 3, 6),        # 300 bits of q and 8 of headroom: 6 special primes hold them in one digit
+    (2 ** 10, False, ((60,),) * 5, 3, 3),        # no 128-bit bound known
+], ids=["2^16", "more-for-the-other-keys", "short-chain", "no-bound"])
+def test_chain_holds_the_special_primes_one_digit_can_take(n, bootstrap, q_list, num_special_primes, expected):
+    """The chain's special primes: the most a square key of one digit can have within MAX_LOG_QP_128, no more than
+    its rows need, and at least num_special_primes."""
+    params = HomParams(n=n, full_q_list_precision=q_list, pt_scale=2 ** 30, num_special_primes=num_special_primes)
+    if bootstrap:
+        params.boot_params = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=n, special_bits=9 * 61)
+    assert len(ModulusChain(params).section_rows["special_primes"]) == expected
 
 
 @pytest.mark.parametrize("q_list, num_special_primes, g_base_bits", [

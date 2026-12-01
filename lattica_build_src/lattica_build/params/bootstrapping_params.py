@@ -186,31 +186,6 @@ class BootstrappingParams:
         return cls(real_boot, slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
                    precision=precision)
 
-    def one_digit_relin_key(self, chain_sections, num_special_primes: int, special_prime_bits: int,
-                            n: int) -> tuple[int, int] | None:
-        """The one-digit relinearization key of EvalMod's lower levels, as (e, s): the relinearizations after e of
-        EvalMod's rescales switch with one digit and s special primes, rather than with the square key's two or more
-        digits, which read the key once per digit and add a ModUp. The key holds the q rows left at level e and the
-        fewest special primes (of special_prime_bits bits) with DIGIT_HEADROOM_BITS more than those rows, so its key
-        switch noise, about N * sigma * Q / P, is a few bits that the rescale after the relinearization divides away. e is the first level where the rows and
-        primes fit MAX_LOG_QP_128. The chain's special primes past num_special_primes are only this key's.
-        chain_sections: the chain's ciphertext sections in chain order, (name, q_list_precision). None if no level
-        both fits and needs more than one digit of the square key, or if n has no bound."""
-        if n not in MAX_LOG_QP_128 or num_special_primes == 0:
-            return None
-        names = [name for name, _ in chain_sections]
-        first_below = names.index("boot_eval") + 1
-        eval_rows = chain_sections[first_below - 1][1]
-        below_bits = sum(row[0] for _, q_list in chain_sections[first_below:] for row in q_list)
-        for e in range(len(eval_rows)):
-            q_bits = below_bits + sum(row[0] for row in eval_rows[e:])
-            special = math.ceil((q_bits + DIGIT_HEADROOM_BITS) / special_prime_bits)
-            if special <= num_special_primes:
-                return None   # the square key switches this level, and the ones after it, in one digit already
-            if q_bits + special * special_prime_bits <= MAX_LOG_QP_128[n]:
-                return e, special
-        return None
-
     @staticmethod
     def _n_slots_entry(n_slots: int, precision: str):
         log_n_slots = n_slots.bit_length() - 1
