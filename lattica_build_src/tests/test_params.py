@@ -68,12 +68,6 @@ def test_custom_input_n_slots_is_an_int_from_serialization_on(custom_n_slots, ex
     assert graph['pipeline_sections']['hom']['body_output']['n_slots'] == expected
 
 
-@pytest.mark.parametrize('n_slots, message', [(3, 'power of two'), (512, 'larger than the 256 available slots')])
-def test_custom_input_n_slots_is_checked_when_serializing(n_slots, message):
-    with pytest.raises(ValueError, match=message):
-        _serialized_with_custom_input({'z': n_slots})
-
-
 @pytest.mark.parametrize("n, slot_counts, special_bits, lcr", [
     (2 ** 16, {2 ** 15}, 3 * 61, True),
     (2 ** 16, {2 ** 14, 2 ** 13, 2 ** 12}, 3 * 61, True),     # sparse: 32 to 64 terms

@@ -63,7 +63,7 @@ def has_zero_padding(value: HomValue, internal_n: int | None) -> bool:
     if value.n_axis is None or value.n_slots is None:
         return False
     length = value.tensor_shape[value.n_axis]
-    if internal_n is not None:
+    if internal_n is not None and length > internal_n:
         length = length % internal_n or internal_n
     return length < value.n_slots
 

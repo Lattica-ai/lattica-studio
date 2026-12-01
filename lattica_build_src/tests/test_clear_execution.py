@@ -25,6 +25,7 @@ from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
 from lattica_build.operators.polynomials.h_poly_indicator import HomHermiteIndicator
+from lattica_build.operators.polynomials.h_square import HomSquare
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.operators.shape.h_slice import HomSlice
 from lattica_build.operators.shape.h_squeeze import HomSqueeze
@@ -360,13 +361,12 @@ def test_sum_slots_output_period():
     assert HomSumSlots(nb_cols=512).infer_output_shape(value, internal_n=4096).n_slots == 512
 
 
-@pytest.mark.parametrize('reduce_output', [False, True])
-def test_sum_slots_rejects_a_slot_axis_not_a_multiple_of_nb_cols(reduce_output):
-    """28 values summed 8 apart would end in the middle of a period of the output."""
+def test_sum_slots_rejects_a_slot_axis_not_a_multiple_of_nb_cols():
+    """Without reduce_output, 28 values summed 8 apart would end in the middle of a period of the output."""
     value = HomValue(tensor_shape=(28,), n_axis=0, n_slots=32)
-    with pytest.raises(ValueError, match=r'HomSumSlots takes a slot axis of at most nb_cols=8 values or a multiple '
-                                         r'of nb_cols: got 28'):
-        HomSumSlots(nb_cols=8, reduce_output=reduce_output).infer_output_shape(value, internal_n=128)
+    with pytest.raises(ValueError, match=r'HomSumSlots with reduce_output=False takes a slot axis of at most nb_cols=8 '
+                                         r'values or a multiple of nb_cols: got 28'):
+        HomSumSlots(nb_cols=8, reduce_output=False).infer_output_shape(value, internal_n=128)
 
 
 class _CombinedWithSumOfSquares(HomOp):
@@ -375,12 +375,12 @@ class _CombinedWithSumOfSquares(HomOp):
 
     def __init__(self, combine: HomOp, sum_first: bool, nb_cols: int = 1):
         super().__init__()
-        self.square, self.combine, self.sum_first = HomMul(), combine, sum_first
+        self.square, self.combine, self.sum_first = HomSquare(), combine, sum_first
         self.sum_kept = HomSumSlots(nb_cols=nb_cols, reduce_output=False)
         self.total = HomSumSlots()
 
     def forward(self, x):
-        squares = self.sum_kept(self.square(x, x))
+        squares = self.sum_kept(self.square(x))
         return self.total(self.combine(squares, x) if self.sum_first else self.combine(x, squares))
 
 
@@ -402,11 +402,11 @@ class _TimesSquaresSummedOverRows(HomOp):
 
     def __init__(self, squares_first: bool):
         super().__init__()
-        self.square, self.mul, self.total = HomMul(axis_sum=0), HomMul(), HomSumSlots()
+        self.square, self.mul, self.total = HomSquare(axis_sum=0), HomMul(), HomSumSlots()
         self.squares_first = squares_first
 
     def forward(self, x):
-        squares = self.square(x, x)
+        squares = self.square(x)
         return self.total(self.mul(squares, x) if self.squares_first else self.mul(x, squares))
 
 
@@ -441,6 +441,7 @@ def test_const_add_rejects_a_shorter_period_on_zero_padding():
 
 
 @pytest.mark.parametrize('length, n_slots, padded', [
+    (0, 32, True),                                              # an empty slot axis
     (28, 32, True), (32, 32, False),                            # fewer values than the period
     (28, 8, False),                                             # repeats of a shorter period
     (256, 128, False), (300, 128, True),                        # whole rings, the last one full or not
