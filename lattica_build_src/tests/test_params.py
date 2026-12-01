@@ -4,12 +4,13 @@ import pytest
 import numpy as np
 
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
+from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
-from lattica_build.params.level_and_scale_tracing import ModulusChain, _get_config_for_row_or_col
+from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
 from lattica_build.params.params import HomParams
 
 
@@ -75,9 +76,9 @@ def test_one_digit_relin_key_fits_the_128_bit_bound(n, num_special_primes, key):
     params = HomParams(n=n, full_q_list_precision=((60, 30),) * 5, pt_scale=2 ** 30,
                        num_special_primes=num_special_primes)
     params.boot_params = boot
-    assert boot.one_digit_relin_key(boot.chain_sections(params.full_q_list_precision), num_special_primes, n) == key
-    special = ModulusChain(params).section_rows["special_primes"]
-    assert len(special) == (num_special_primes if key is None else key[1])
+    mod_chain = ModulusChain(params)
+    assert boot.one_digit_relin_key(mod_chain.mod_chain_sections[:-1], num_special_primes, n) == key
+    assert len(mod_chain.section_rows["special_primes"]) == (num_special_primes if key is None else key[1])
 
 
 def test_lcr_chain_shares_a_double_angle_word_and_stays_below_the_word_limit():
@@ -92,56 +93,33 @@ def test_lcr_chain_shares_a_double_angle_word_and_stays_below_the_word_limit():
     assert all(math.prod(chain.factors_per_row[row]) > 2 ** 61.9 for row in chain.section_rows["boot_stc"])
 
 
-def _boot_params(q_list, real_boot, slim_boot):
-    boot = BootstrappingParams.for_slot_counts(real_boot, slim_boot, {2 ** 15})
-    return HomParams.from_dict({**HomParams(n=2 ** 16, full_q_list_precision=q_list, pt_scale=2 ** 30,
-                                            num_special_primes=7, real_boot=real_boot, slim_boot=slim_boot,
-                                            n_slots=2 ** 15).to_dict(),
-                                'bootstrapping': True, 'boot_dft_levels': boot.dft_levels,
-                                'boot_cts_scale': boot.cts_scale, 'boot_lcr_first_cts': False})
-
-
-def _drop_levels(mod_chain, rows, sections, dropped):
-    """Rescale rows (the active rows, in limb order) by every prime of sections, each under its own budget (None
-    for the pipeline's, as the pipeline's ops rescale), recording the limb each drop takes: (relative row, the
-    number of limbs). Returns the rows left."""
-    cols = [mod_chain.full_active_cols[row].tolist() for row in rows]
-    for section in sections:
-        budget = None if section == "pipeline" else mod_chain.section_rows[section]
-        for _ in range(sum(len(mod_chain.full_q_list[row]) for row in mod_chain.section_rows[section])):
-            rel_row, drop_cols, _ = _get_config_for_row_or_col(mod_chain, rows, cols, budget)
-            dropped.append((rel_row, len(rows)))
-            if drop_cols is None:
-                rows, cols = rows[:rel_row] + rows[rel_row + 1:], cols[:rel_row] + cols[rel_row + 1:]
-            else:
-                cols[rel_row] = [0 if col in drop_cols else on for col, on in enumerate(cols[rel_row])]
-    return rows
-
-
-@pytest.mark.parametrize("real_boot", [True, False], ids=["real", "complex"])
-@pytest.mark.parametrize("q_list", [((60, 30),) * 3 + ((30,),), ((40,),) * 4])
-def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(q_list, real_boot):
+@pytest.mark.parametrize("slim_boot, q_list", [
+    (False, ((60, 30),) * 3 + ((30,),)), (False, ((40,),) * 4), (True, ((40,),) * 4)],
+    ids=["two_prime_rows", "one_prime_rows", "slim"])
+def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_boot, q_list):
     """A ciphertext's limbs are its active rows in chain order. ModRaise raises to every row but the special primes;
-    CtS, EvalMod and StC rescale within their own rows, then the pipeline's ops within any: each drop is of the
-    first active row, so a level drop is a slice of the limb axis, not a gather."""
-    params = _boot_params(q_list, real_boot, slim_boot=False)
-    mod_chain = ModulusChain(params)
-    raised = [row for name, rows in mod_chain.section_rows.items() if name != "special_primes" for row in rows]
-    assert raised == sorted(raised) and raised[-1] == mod_chain.section_rows["boot_base"][0]
-    dropped = []
-    left = _drop_levels(mod_chain, raised, ["boot_cts", "boot_eval", "boot_stc", "pipeline"], dropped)
-    assert left == mod_chain.section_rows["boot_base"]
-    assert all(rel_row == 0 for rel_row, _ in dropped)
-
-
-def test_slim_bootstrap_rescales_drop_the_leading_limb():
-    """SLIM: the input holds the pipeline's rows, the StC's and q0; the pipeline's ops consume theirs, then the StC
-    its own, all leading limbs; after ModRaise, CtS and EvalMod theirs, then the pipeline's ops theirs."""
-    params = _boot_params(((40,),) * 4, real_boot=True, slim_boot=True)
-    mod_chain = ModulusChain(params)
-    dropped = []
-    left = _drop_levels(mod_chain, mod_chain.get_init_rows(params), ["pipeline", "boot_stc"], dropped)
-    assert left == mod_chain.section_rows["boot_base"]
-    raised = [row for name, rows in mod_chain.section_rows.items() if name != "special_primes" for row in rows]
-    _drop_levels(mod_chain, raised, ["boot_cts", "boot_eval", "pipeline"], dropped)
-    assert all(rel_row == 0 for rel_row, _ in dropped)
+    CtS, EvalMod and StC rescale within their own rows, then the pipeline's ops within any. SLIM's input holds the
+    pipeline's rows, the StC's and q0, and the pipeline's ops, then the StC, consume theirs before ModRaise. Each
+    drop is of the first active row, and each phase consumes exactly its sections' rows."""
+    boot = BootstrappingParams.for_slot_counts(True, slim_boot, {2 ** 15}, n=2 ** 16)
+    params = HomParams.from_dict({**HomParams(n=2 ** 16, full_q_list_precision=q_list, pt_scale=2 ** 30,
+                                              num_special_primes=7, slim_boot=slim_boot, n_slots=2 ** 15).to_dict(),
+                                  'bootstrapping': True, 'boot_dft_levels': boot.dft_levels,
+                                  'boot_cts_scale': boot.cts_scale, 'boot_lcr_first_cts': False})
+    mod_chain = params.mod_chain = ModulusChain(params)
+    rows = mod_chain.section_rows
+    raised = [row for name in rows if name != "special_primes" for row in rows[name]]
+    phases = [(raised, ["boot_cts", "boot_eval", "boot_stc", "pipeline"])]
+    if slim_boot:
+        phases = [(mod_chain.get_init_rows(params), ["pipeline", "boot_stc"]),
+                  (raised, ["boot_cts", "boot_eval", "pipeline"])]
+    for start, sections in phases:
+        value = HomValue(tensor_shape=(1,), active_rows=list(start),
+                         active_cols=[mod_chain.full_active_cols[row].tolist() for row in start])
+        for section in sections:
+            budget = None if section == "pipeline" else rows[section]   # the pipeline's ops rescale within any row
+            for _ in range(sum(len(mod_chain.full_q_list[row]) for row in rows[section])):
+                first = value.active_rows[0]
+                value = infer_optional_modswitch(params, value, True, budget, op_scale_up=None)
+                assert mod_chain.drop_order[-1] == first
+        assert value.active_rows == [row for row in start if not any(row in rows[s] for s in sections)]
