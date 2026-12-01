@@ -1,7 +1,6 @@
 """See `params/README.md` for usage details."""
 
 import copy
-import math
 
 import torch
 
@@ -9,15 +8,8 @@ from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
 
+from lattica_build.params.bootstrapping_params import DIGIT_HEADROOM_BITS, MAX_LOG_QP_128
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
-
-
-def _draw_primes(q_list, base_row):
-    """The primes of each row of q_list, the row base_row (the bootstrap base, None without one) drawn first, so q0 is
-    the same prime the one-row ring-switch subring chain gets."""
-    order = ([base_row] if base_row is not None else []) + [row for row in range(len(q_list)) if row != base_row]
-    drawn = dict(zip(order, get_primes_from_precisions_list([q_list[row] for row in order])))
-    return [drawn[row] for row in range(len(q_list))]
 
 
 class ModulusChain():
@@ -41,22 +33,19 @@ class ModulusChain():
             pipeline_q_list = ((boot_params.double_angle_pipeline_bits + pipeline_bits, pipeline_bits), *rest)
         self.mod_chain_sections = before + [("pipeline", pipeline_q_list)] + after
         num_special_primes = hom_params.num_special_primes
-        # EvalMod's one-digit relinearization key, (e, s) or None (BootstrappingParams.one_digit_relin_key); its special
-        # primes follow the square key's
-        self.one_digit_relin_key = None
-        if boot_params is not None:
-            # sized on the bits of the primes the chain draws for its q rows, which exceed their nominal sizes; the q
-            # rows are drawn before the special primes, so they get the same primes here
-            q_list = [row for _, section_q_list in self.mod_chain_sections for row in section_q_list]
-            names = [name for name, section_q_list in self.mod_chain_sections for _ in section_q_list]
-            drawn = _draw_primes(q_list, names.index("boot_base"))
-            rows = iter(math.log2(math.prod(primes)) for primes in drawn)
-            drawn_sections = [(name, tuple((next(rows),) for _ in section_q_list))
-                              for name, section_q_list in self.mod_chain_sections]
-            self.one_digit_relin_key = boot_params.one_digit_relin_key(
-                drawn_sections, num_special_primes, hom_params.special_prime_bits, hom_params.n)
-            if self.one_digit_relin_key is not None:
-                num_special_primes = self.one_digit_relin_key[1]
+        max_log_qp = MAX_LOG_QP_128.get(hom_params.n)
+        if num_special_primes > 0 and max_log_qp is not None:
+            # A square key has the special primes its relinearizations' digits need, and the fewest digits a level
+            # can have within the 128-bit bound is what sets them. One digit takes the most. s special primes of b
+            # bits hold a level of up to b s - h bits in one digit, h being DIGIT_HEADROOM_BITS, and a level takes s
+            # of them only above b (s - 1) - h bits, so b (s - 1) - h + b s <= max_log_qp. The whole chain needs no
+            # more than (its bits + h) / b, rounded up. The chain holds that many special primes; the other keys use
+            # the first num_special_primes.
+            bits = hom_params.special_prime_bits
+            q_bits = sum(row[0] for _, q_list in self.mod_chain_sections for row in q_list)
+            one_digit = min((max_log_qp + bits + DIGIT_HEADROOM_BITS) // (2 * bits),
+                            -(-(q_bits + DIGIT_HEADROOM_BITS) // bits))
+            num_special_primes = max(num_special_primes, one_digit)
         self.mod_chain_sections.append(
             ["special_primes", ((hom_params.special_prime_bits,),) * num_special_primes],
         )
@@ -84,8 +73,12 @@ class ModulusChain():
         for row_idx, num_cols in enumerate(num_cols_per_row):
             self.full_active_cols[row_idx, :num_cols] = 1
 
+        # Sample primes, boot_base first, so q0 is the same prime the one-row
+        # ring-switch subring chain gets.
         base_rows = self.section_rows.get("boot_base", [])
-        self.factors_per_row = _draw_primes(self.full_q_list, base_rows[0] if base_rows else None)
+        order = base_rows + [row for row in range(self.num_rows) if row not in base_rows]
+        drawn = dict(zip(order, get_primes_from_precisions_list([self.full_q_list[row] for row in order])))
+        self.factors_per_row = [drawn[row] for row in range(self.num_rows)]
 
     def get_rows_of_sections(self, section_names):
         rows = []
