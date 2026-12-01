@@ -37,47 +37,6 @@ def _format_size(file_size: int) -> str:
     return f"{file_size} B"
 
 
-class _UploadProgressFile:
-    """File wrapper that reports upload progress while requests streams data."""
-
-    def __init__(self, file_obj, total_bytes: int, update_interval_sec: float = 0.2):
-        self._file = file_obj
-        self._total_bytes = total_bytes
-        self._uploaded_bytes = 0
-        self._update_interval_sec = update_interval_sec
-        self._last_update_ts = 0.0
-        self._last_emitted_bytes = -1
-        self._total_text = _format_size(total_bytes)
-
-    def __len__(self) -> int:
-        return self._total_bytes
-
-    def read(self, size: int = -1) -> bytes:
-        chunk = self._file.read(size)
-        if not chunk:
-            self._emit(force=True)
-            return chunk
-
-        self._uploaded_bytes += len(chunk)
-        self._emit(force=False)
-        return chunk
-
-    def _emit(self, *, force: bool) -> None:
-        now = time.perf_counter()
-        should_emit = force or (now - self._last_update_ts >= self._update_interval_sec)
-        if not should_emit or self._uploaded_bytes == self._last_emitted_bytes:
-            return
-
-        percent = 100.0 if self._total_bytes == 0 else min(100.0, (self._uploaded_bytes / self._total_bytes) * 100.0)
-        uploaded_text = _format_size(self._uploaded_bytes)
-        log_status(f"uploading • {uploaded_text}/{self._total_text} ({percent:.0f}%)")
-        self._last_update_ts = now
-        self._last_emitted_bytes = self._uploaded_bytes
-
-    def __getattr__(self, item):
-        return getattr(self._file, item)
-
-
 class _FilePart:
     """One part of a file as a request body. Every iteration reads it again, so a failed part can be resent."""
 
@@ -244,19 +203,18 @@ class BackendAPI:
         log_info(f"upload status: {response}")
 
     def _upload_file(self, file_path: str, endpoint: str, params: dict | None = None) -> tuple[str, dict]:
-        """Upload the file. Returns its key and, for an upload in parts, what the backend needs to assemble them."""
+        """Upload the file. Returns its key and what the backend needs to assemble its parts (nothing in a local run)."""
         log_status("requesting upload URL")
         file_size = os.path.getsize(file_path)
         target = self._request_upload_target(endpoint, {**(params or {}), "fileSize": file_size})
         file_key = target["s3Key"]
-        if "partUrls" in target:
-            return file_key, self._put_upload_parts(target, file_path, file_size)
-        with open(file_path, "rb") as file:
-            if os.getenv("LATTICA_RUN_MODE") == "LOCAL":
+        if os.getenv("LATTICA_RUN_MODE") == "LOCAL":
+            with open(file_path, "rb") as file:
                 self._post_local_upload(endpoint, file_key, file)
-            else:
-                self._put_upload(target["s3Url"], file, file_size)
-        return file_key, {}
+            return file_key, {}
+        if "partUrls" not in target:
+            raise ProtocolError(endpoint, "upload URL response is missing 'partUrls'")
+        return file_key, self._put_upload_parts(target, file_path, file_size)
 
     def _post_local_upload(self, endpoint: str, file_key: str, stream) -> None:
         local_endpoints = {
@@ -321,20 +279,6 @@ class BackendAPI:
                 log_status(f"uploading • {_format_size(min(len(etags) * part_size, file_size))}/{total_text}")
         log_status("upload complete")
         return {"uploadId": target["uploadId"], "etags": etags}
-
-    def _put_upload(self, upload_url: str, stream, file_size: int) -> None:
-        size_text = _format_size(file_size)
-        log_status(f"uploading • {size_text}")
-        if file_size == 0:
-            # To avoid: header (Transfer-Encoding: chunked) that S3 does not support for pre-signed PUT uploads.
-            res = self._transport.request("PUT", upload_url, "upload file", data=b'')
-        else:
-            res = self._transport.request(
-                "PUT", upload_url, "upload file", data=_UploadProgressFile(stream, file_size)
-            )
-        if not res.ok:
-            self._transport.raise_response_error(res, "upload file")
-        log_status("upload complete")
 
     def _alert_upload_complete(self, key: str, params: dict | None = None, parts: dict | None = None) -> str:
         response = self.call(
