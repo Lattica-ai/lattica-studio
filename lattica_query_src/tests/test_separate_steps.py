@@ -1,5 +1,7 @@
-"""The encrypted query, the custom-data encryption and the key generation as separate steps."""
+"""The encrypted query, the custom-data encryption, the key generation and the file upload as separate steps."""
+import threading
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -13,9 +15,14 @@ from lattica_query.client.artifacts import QueryKey
 from lattica_query.client.encrypted_data import EncryptedDataAPI
 from lattica_query.client.keys import KeysAPI
 from lattica_query.client.query import QueryAPI
+from lattica_query.errors import HTTPResponseError
+from lattica_query.logging import QUERY_THEME
 from lattica_query.serialization.generated import hom_op_pb2
 from lattica_query.serialization.tensors import deserialize_tensor
 from lattica_query.storage.key_store import load_key_bundle
+from lattica_query.transport import backend as backend_module
+from lattica_query.transport.backend import BackendAPI
+from lattica_query.transport.settings import ClientInfo
 
 KEY = QueryKey(context=b"context", secret_key=b"secret", client_model=b"model")
 
@@ -160,3 +167,72 @@ def test_fetched_initialization_is_expanded(monkeypatch):
 
     assert calls == [(b"compact", True)]
     assert initialization == QueryInitialization(b"context", b"model")
+
+
+class PartStorage(BaseHTTPRequestHandler):
+    """Storage for the parts of an upload: keeps each part and answers with an ETag. Part 2 fails a set number of times."""
+
+    protocol_version = "HTTP/1.1"
+    parts: dict[int, bytes] = {}
+    failures_left = 0
+
+    def do_PUT(self):
+        number = int(self.path[-1])
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        fails = number == 2 and PartStorage.failures_left > 0
+        if fails:
+            PartStorage.failures_left -= 1
+        else:
+            PartStorage.parts[number] = body
+        self.send_response(500 if fails else 200)
+        self.send_header("ETag", f'"etag-{number}"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.mark.parametrize("failures, uploaded", [(0, True), (2, True), (3, False)])
+def test_upload_in_parts_resends_a_failed_part(monkeypatch, tmp_path, failures, uploaded):
+    data = bytes(range(256)) * 1000  # 256,000 bytes: two full parts and a shorter one
+    path = tmp_path / "evaluation_key"
+    path.write_bytes(data)
+    monkeypatch.delenv("LATTICA_RUN_MODE", raising=False)
+    monkeypatch.setattr(backend_module, "_PART_READ_BLOCK", 30_000)  # several blocks per part
+    monkeypatch.setattr(backend_module.time, "sleep", lambda _seconds: None)
+    PartStorage.parts, PartStorage.failures_left = {}, failures
+    storage = ThreadingHTTPServer(("127.0.0.1", 0), PartStorage)
+    threading.Thread(target=storage.serve_forever, daemon=True).start()
+    calls = []
+
+    def call(endpoint, parameters=None):
+        calls.append((endpoint, parameters))
+        if endpoint == "api/files/upload_complete":
+            return "Success"
+        part_urls = [f"http://127.0.0.1:{storage.server_port}/part/{number}" for number in (1, 2, 3)]
+        return {"s3Key": "account-data/pks/token-id", "uploadId": "upload-1", "partSize": 100_000, "partUrls": part_urls}
+
+    http = BackendAPI("token", client_info=ClientInfo("lattica-query", "0"), theme=QUERY_THEME)
+    monkeypatch.setattr(http, "call", call)
+    try:
+        if uploaded:
+            http.upload_file_and_alert(str(path), endpoint="api/token/get_pk_upload_url")
+        else:
+            with pytest.raises(HTTPResponseError):
+                http.upload_file_and_alert(str(path), endpoint="api/token/get_pk_upload_url")
+    finally:
+        storage.shutdown()
+        storage.server_close()
+
+    assert calls[0] == ("api/token/get_pk_upload_url", {"fileSize": len(data)})
+    if uploaded:
+        assert b"".join(PartStorage.parts[number] for number in (1, 2, 3)) == data
+        assert calls[1][1] == {
+            "s3Key": "account-data/pks/token-id",
+            "initContextParams": None,
+            "uploadId": "upload-1",
+            "etags": ['"etag-1"', '"etag-2"', '"etag-3"'],
+        }
+    else:
+        assert len(calls) == 1  # the backend is not told about an upload that failed
