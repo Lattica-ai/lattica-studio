@@ -31,6 +31,7 @@ from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.ml.h_mux_conv import HomMuxConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.operators.shape.h_slice import HomSlice
 from lattica_build.operators.shape.h_squeeze import HomSqueeze
@@ -46,7 +47,7 @@ from lattica_build.operators.slots.ring_utils import SlotOp
 
 _BUILD_LEAVES = {cls.OP_TYPE: cls for cls in (
     HomAdd, HomAxisSum, HomConstAdd, HomConstMul, HomMul, Clamp, Softmax,
-    Bootstrap, HomModSwitch, HomRingSwitch, HomConv, HomMatMul, HomPolyEvalBase,
+    Bootstrap, HomModSwitch, HomRingSwitch, HomConv, HomMatMul, HomPolyEvalBase, HomPolyEvalElementwise,
     HomReshape, HomSlice, HomSqueeze, HomUnsqueeze, HomExpand, HomRotateSum,
     HomRunningSum, HomSumSlots, HomConj, HomMuxConv, HomRotateSumElementwise,
     HomCombineRealImag, HomSplitRealImag,
