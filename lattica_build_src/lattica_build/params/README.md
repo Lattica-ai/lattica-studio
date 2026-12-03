@@ -96,6 +96,7 @@ Design guidance:
 - use multi-column rows when you want finer drop control,
 
 Prime buckets are loaded from `good_primes.json`, so unsupported precision values will fail at build time.
+The build draws the primes once, and `HomParams.to_dict` sends them to the backend, which does not draw them again.
 
 ## Modswitch controls in operators
 
