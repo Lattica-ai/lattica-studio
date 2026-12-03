@@ -25,6 +25,8 @@ class HomExpand(SlotOp):
         stages_per_level: Optional number of stages grouped per consumed level.
             It should divide the selected stage count exactly.
         rows_budget: Optional allowed modulus rows for modswitch inference.
+        target_output_scale: Optional plaintext scale of the output: the masks of the
+            last level are scaled so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.Expand
@@ -35,12 +37,14 @@ class HomExpand(SlotOp):
         stage_sizes: Sequence[int] | None = None,
         stages_per_level: int | None = None,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
         self.expand_axis = expand_axis
         self.stage_sizes = stage_sizes
         self.stages_per_level = stages_per_level
         self.rows_budget = rows_budget
+        self.target_output_scale = target_output_scale
 
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         """Infer shape by inserting axis `expand_axis` with one output per value of the slot axis. Each output holds
@@ -82,6 +86,7 @@ class HomExpand(SlotOp):
             input,
             num_levels=num_levels,
             rows_budget=self.rows_budget,
+            target_output_scale=self.target_output_scale,
         )
 
     def forward_clear(self, input):

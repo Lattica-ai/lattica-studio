@@ -102,7 +102,8 @@ Prime buckets are loaded from `good_primes.json`, so unsupported precision value
 Many ops expose:
 - `with_modswitch`,
 - `rows_budget`,
-- and sometimes an op-level scale-up knob (often named `pt_scale`).
+- and sometimes an op-level scale-up knob (often named `pt_scale`),
+- and, on the ops that scale up a constant, `target_output_scale`.
 
 How to think about them:
 
@@ -140,6 +141,24 @@ For non-packed constants, scale-up is applied when constants are non-integer.
 
 When an op-level `pt_scale` is provided, it gives you manual control over local scale-up.
 Use this to correct or align scales across branches, but avoid values that are too small, or precision can degrade.
+
+### `target_output_scale`
+
+Every op that scales up a constant also takes `target_output_scale`: the `pt_scale` its output should have.
+The op then picks the constant's scale-up itself, `target_output_scale` × dropped primes ÷ input `pt_scale`,
+and consumes the same levels as without it.
+
+It is taken by `HomConstMul`, `HomMatMul`, `HomLinear`, `HomConv`, `HomAvgPool`, `HomConvBnFused`, `HomMuxConv`,
+`HomMuxConvBnFused`, `HomPolyEvalBase`, `HomPolyEval`, `HomPolyIndicator`, `HomHermiteIndicator`,
+`HomPolyThreshold`, `HomSign`, `HomCompare`, `HomExpand` and `HomRunningSum`. `Bootstrap` and `HomRingSwitch`
+take it too: their output is refreshed at that scale.
+
+The build raises `ValueError` when:
+- an op gets both `target_output_scale` and a scale-up (`pt_scale`, or `mul_scale` on `HomLinear`),
+- the op multiplies by no constant: a polynomial of degree 0, a `HomRunningSum` along another axis than the slot
+  axis, a `HomExpand` or `HomRunningSum` with no stage.
+
+As with `pt_scale`, a target too far below the input's scale leaves the constant too little precision.
 
 ### `with_modswitch=True` and net scale preservation
 

@@ -27,6 +27,8 @@ class HomMatMul(HomOp):
         with_modswitch: Whether to apply optional post-op modswitch.
         rows_budget: Optional allowed modulus rows for modswitch inference.
         pt_scale: Optional plaintext scale-up used during inference.
+        target_output_scale: Optional plaintext scale of the output, in place of
+            `pt_scale`: the multiplicand is scaled up so that the output lands on it.
         max_rotation_keys: Optional cap on the rotation keys the backend
             implementation may use. A tighter budget buys the keys back with
             more rotation stages.
@@ -43,6 +45,7 @@ class HomMatMul(HomOp):
         rows_budget: Sequence[int] | None = None,
         pt_scale: int = None,
         max_rotation_keys: int | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
         self.dims = dims
@@ -52,6 +55,7 @@ class HomMatMul(HomOp):
         self.rows_budget = rows_budget
         self.pt_scale = pt_scale
         self.max_rotation_keys = max_rotation_keys
+        self.target_output_scale = target_output_scale
 
     @staticmethod
     def _choose_matmul_new_n_axis(
@@ -157,6 +161,7 @@ class HomMatMul(HomOp):
             with_modswitch=self.with_modswitch,
             rows_budget=self.rows_budget,
             op_scale_up=self.pt_scale,
+            target_output_scale=self.target_output_scale,
         )
 
     def forward_clear(self, input):

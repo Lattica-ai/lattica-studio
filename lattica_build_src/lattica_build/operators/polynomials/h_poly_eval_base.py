@@ -23,6 +23,8 @@ class HomPolyEvalBase(HomOp):
         right: Upper bound of the approximation interval.
         tol: Numerical tolerance for interval-rescale decisions.
         rows_budget: Optional allowed modulus rows for internal modswitch.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            are scaled so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.PolyEval
@@ -34,6 +36,7 @@ class HomPolyEvalBase(HomOp):
         right: float = 1,
         tol: float = 1e-8,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
         self.coefs = coefs
@@ -41,6 +44,7 @@ class HomPolyEvalBase(HomOp):
         self.right = right
         self.tol = tol
         self.rows_budget = rows_budget
+        self.target_output_scale = target_output_scale
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         coef_batch_shape = tuple(torch.as_tensor(self.coefs).shape[:-1])
@@ -88,5 +92,6 @@ class HomPolyEvalBase(HomOp):
             input,
             num_levels=num_levels,
             rows_budget=self.rows_budget,
+            target_output_scale=self.target_output_scale,
         )
         return input

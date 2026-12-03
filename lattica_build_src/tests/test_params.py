@@ -1,15 +1,26 @@
 import json
+from decimal import Decimal
 
 import numpy as np
 import pytest
+import torch
 
 from lattica_build.base_classes.hom_op import HomOp
-from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
+from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline, PipeSec
 from lattica_build.base_classes.hom_value import HomValue
+from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
+from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
+from lattica_build.operators.ml.h_conv import HomConv
+from lattica_build.operators.ml.h_mat_mul import HomMatMul
+from lattica_build.operators.ml.h_mux_conv import HomMuxConv
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
+from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
+from lattica_build.operators.polynomials.h_sign import HomSign
+from lattica_build.operators.slots.h_expand import HomExpand
+from lattica_build.operators.slots.h_running_sum import HomRunningSum
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
 from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
@@ -123,3 +134,67 @@ def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_b
                 value = infer_optional_modswitch(params, value, True, budget, op_scale_up=None)
                 assert mod_chain.drop_order[-1] == first
         assert value.active_rows == [row for row in start if not any(row in rows[s] for s in sections)]
+
+
+TARGET_OUTPUT_SCALE = 2 ** 35
+
+
+def _traced_hom_output(hom: HomOp, input_shape, n_axis=None, **params) -> dict:
+    """Serialize a pipeline whose hom section is `hom`, on 32 slots of a 256-slot ring unless `params` say
+    otherwise, and return the traced output of that section."""
+    hom_params = HomParams(**{'n': 2 ** 9, 'full_q_list_precision': ((60,),) * 8, 'pt_scale': 2 ** 30,
+                              'num_special_primes': 1, 'n_slots': 32, **params})
+    pipeline = HomomorphicPipeline(hom=hom, input_shape=input_shape, n_axis=n_axis)
+    section = json.loads(pipeline.serialize(hom_params)[0])["pipeline_sections"][PipeSec.HOM]
+    return section["output" if section["op"] is not None else "body_output"]
+
+
+# name: (the op built with a target_output_scale, the pipeline's input shape, _traced_hom_output's other arguments)
+OPS_WITH_TARGET_OUTPUT_SCALE = {
+    'const_mul': (lambda target: HomConstMul((32,), target_output_scale=target).set_data(torch.rand(32)), (32,), {}),
+    'mat_mul-no_modswitch': (
+        lambda target: HomMatMul((4, 32), with_modswitch=False, target_output_scale=target).set_data(
+            torch.rand(4, 32)), (32,), {}),
+    'conv': (
+        lambda target: HomConv(2, 2, 3, stride=1, padding=1, image_hw=(5, 5), target_output_scale=target).set_data(
+            torch.rand(2, 2, 3, 3)), (2, 25), {'n_axis': -1}),
+    'mux_conv': (
+        lambda target: HomMuxConv((8, 4, 3, 3), (4, 4), padding=1, target_output_scale=target).set_data(
+            torch.rand(8, 4, 3, 3)), (64,), {'n_slots': 64}),
+    'poly_eval': (
+        lambda target: HomPolyEvalBase(torch.tensor([0.2, -0.3, 0.5, 0.1]), target_output_scale=target), (32,), {}),
+    'sign': (lambda target: HomSign(target_output_scale=target), (32,), {'full_q_list_precision': ((60,),) * 20}),
+    'expand': (lambda target: HomExpand(target_output_scale=target), (8,), {'n_slots': 8}),
+    'running_sum': (lambda target: HomRunningSum(k=8, target_output_scale=target), (32,), {}),
+    'ring_switch': (
+        lambda target: HomRingSwitch(target_output_scale=target), (3, 32),
+        {'n': 2 ** 13, 'full_q_list_precision': ((60, 30),), 'sk_hw': 1024, 'num_special_primes': 6}),
+}
+
+
+@pytest.mark.parametrize('name', list(OPS_WITH_TARGET_OUTPUT_SCALE))
+def test_target_output_scale_is_the_traced_scale_at_the_same_level(name):
+    """With a target_output_scale, the op's traced output has that pt_scale and the active rows and cols it has
+    without one."""
+    build_op, input_shape, params = OPS_WITH_TARGET_OUTPUT_SCALE[name]
+    default, targeted = (_traced_hom_output(build_op(target), input_shape, **params)
+                         for target in (None, TARGET_OUTPUT_SCALE))
+    assert Decimal(targeted["pt_scale"]) == TARGET_OUTPUT_SCALE
+    assert Decimal(default["pt_scale"]) != TARGET_OUTPUT_SCALE
+    assert (targeted["active_rows"], targeted["active_cols"]) == (default["active_rows"], default["active_cols"])
+
+
+def test_target_output_scale_rejects_a_scale_up_of_the_constant():
+    """pt_scale and target_output_scale each set the constant's scale."""
+    const_mul = HomConstMul((32,), pt_scale=2 ** 20, target_output_scale=TARGET_OUTPUT_SCALE).set_data(torch.rand(32))
+    with pytest.raises(ValueError, match="each one sets the constant's scale"):
+        _traced_hom_output(const_mul, (32,))
+
+
+@pytest.mark.parametrize('hom, input_shape, n_axis', [
+    (HomRunningSum(cumsum_axis=0, target_output_scale=TARGET_OUTPUT_SCALE), (2, 32), 1),
+    (HomPolyEvalBase(torch.tensor([0.5]), target_output_scale=TARGET_OUTPUT_SCALE), (32,), None),
+], ids=['running_sum-along_another_axis', 'poly_eval-degree_0'])
+def test_target_output_scale_rejects_an_op_that_multiplies_by_no_constant(hom, input_shape, n_axis):
+    with pytest.raises(ValueError, match="multiplies by no constant"):
+        _traced_hom_output(hom, input_shape, n_axis=n_axis)
