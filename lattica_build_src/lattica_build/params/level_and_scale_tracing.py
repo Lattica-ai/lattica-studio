@@ -23,15 +23,7 @@ class ModulusChain():
     def _set_pipeline_sections(self, hom_params):
         boot_params = hom_params.boot_params
         before, after = ([], []) if boot_params is None else boot_params.chain_sections()
-        pipeline_q_list = hom_params.full_q_list_precision
-        if boot_params is not None and boot_params.double_angle_pipeline_bits is not None:
-            # the pipeline's first word holds the bootstrap's double-angle prime before its own prime
-            if len(pipeline_q_list[0]) != 1:
-                raise ValueError(f"the bootstrap puts a double-angle prime in the pipeline's first word, which must be "
-                                 f"one prime, got {pipeline_q_list[0]}")
-            (pipeline_bits,), *rest = pipeline_q_list
-            pipeline_q_list = ((boot_params.double_angle_pipeline_bits + pipeline_bits, pipeline_bits), *rest)
-        self.mod_chain_sections = before + [("pipeline", pipeline_q_list)] + after
+        self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
         num_special_primes = hom_params.num_special_primes
         max_log_qp = MAX_LOG_QP_128.get(hom_params.n)
         bound_holds = hom_params.sk_hw == 0 or hom_params.sk_hw >= MAX_LOG_QP_128_SK_HW
@@ -111,19 +103,10 @@ class ModulusChain():
 
     def get_init_cols(self, params, rows):
         """The active columns of a fresh ciphertext's rows (get_init_rows): all of them, except that an input holding
-        the StC rows does not hold the double-angle primes at the start of the first StC word, and the double-angle
-        prime at the start of the pipeline's first word (without_double_angle_pipeline_prime)."""
+        the StC rows does not hold the double-angle primes at the start of the first StC word."""
         cols = self.full_active_cols[rows].clone()
         if params.bootstrapping and params.input_holds_stc_rows:
             cols[rows.index(self.section_rows["boot_stc"][0]), :params.boot_params.double_angle_stc_primes] = 0
-        return self.without_double_angle_pipeline_prime(params, rows, cols)
-
-    def without_double_angle_pipeline_prime(self, params, rows, cols):
-        """cols, the active columns of rows, without the double-angle prime at the start of the pipeline's first word,
-        when rows hold that word: only a ciphertext inside a bootstrap holds the prime."""
-        first = self.section_rows["pipeline"][0]
-        if params.bootstrapping and params.boot_params.double_angle_pipeline_bits is not None and first in rows:
-            cols[rows.index(first), 0] = 0
         return cols
 
 
@@ -298,5 +281,5 @@ def init_levels_after_bootstrap(input, hom_params):
     if hom_params.slim_boot:
         rows += mod_chain.section_rows["boot_stc"]
     rows += mod_chain.section_rows["boot_base"]
-    cols = mod_chain.without_double_angle_pipeline_prime(hom_params, rows, mod_chain.full_active_cols[rows].clone())
-    return input.make_copy(active_rows=mod_chain.full_active_rows[rows].tolist(), active_cols=cols.tolist())
+    return input.make_copy(active_rows=mod_chain.full_active_rows[rows].tolist(),
+                           active_cols=mod_chain.full_active_cols[rows].tolist())

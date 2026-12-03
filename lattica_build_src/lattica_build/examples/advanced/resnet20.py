@@ -97,7 +97,8 @@ def _conv_bn(conv, bn, layout, delta, *, weight=None):
 
 # A bootstrap sits right before each ReLU: the ReLU takes 6 of its 7 levels and the
 # next conv the last one, so every conv runs on the bottom of the chain. The graph takes its ReLUs from relu(name,
-# delta) and its deltas from delta_initial and deltas, so a model with its own fits reuses it.
+# delta) and its deltas from delta_initial and deltas, so a model with its own fits reuses it. A delta is one number,
+# or a tensor of one per channel, which the convs fold in and the identity shortcuts multiply by slot by slot.
 class _MuxStem(HomOp):
     """bootstrap False: the input holds the levels of the stem's conv and ReLU."""
 
@@ -131,6 +132,8 @@ class _MuxBlock(HomOp):
         if self.is_transition:
             skip_conv, skip_bn = model.downsample
             self.downsample = _conv_bn(skip_conv, skip_bn, input_layout, second_relu_scale)
+        elif torch.is_tensor(second_relu_scale):   # one delta per channel: a slot vector over the map
+            self.skip_delta = MuxLayout(*output_layout).pack_channels(second_relu_scale)
         else:
             self.skip_delta = second_relu_scale
         self.bootstrap2 = Bootstrap()
