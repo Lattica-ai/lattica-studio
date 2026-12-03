@@ -65,8 +65,8 @@ class HomConvBase(HomOp):
             B_fused = δ · (β + γ · (B - μ) / √(σ² + ε))
 
         with W, B the conv's weight and bias, μ, σ² the BatchNorm's running mean and
-        variance, γ, β its scale and shift, ε its eps and δ an extra rescaling (delta).
-        bias, gamma and beta may be None (0, 1 and 0)."""
+        variance, γ, β its scale and shift, ε its eps and δ an extra rescaling (delta): one
+        number, or one per output channel. bias, gamma and beta may be None (0, 1 and 0)."""
         if bias is None:
             bias = torch.zeros(mean.shape)
         if gamma is None:
@@ -74,7 +74,8 @@ class HomConvBase(HomOp):
         if beta is None:
             beta = torch.zeros(mean.shape)
         scale = gamma / (var + eps) ** 0.5
-        return delta * (weight * scale.view(-1, 1, 1, 1)), delta * (beta + (bias - mean) * scale)
+        delta = torch.as_tensor(delta, dtype=scale.dtype)
+        return weight * (delta * scale).view(-1, 1, 1, 1), delta * (beta + (bias - mean) * scale)
 
     def _clear_conv2d(self, x, stride, padding, groups=1):
         data = self._require_clear_data()

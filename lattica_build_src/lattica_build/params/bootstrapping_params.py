@@ -81,9 +81,7 @@ class BootPrecision:
     into the EvalMod rows followed by the StC rows), and the StC primes take exit_stc_scale bits. With
     double_angle_stc_bits, the first StC word holds a double-angle prime of that many bits before its StC prime.
     With base_host_bits, the base word holds a pipeline prime of that many bits before q0, so the pipeline's last
-    level runs on one limb. With double_angle_pipeline_bits, the pipeline's first word, which must then be one
-    prime, holds a double-angle prime of that many bits before its own prime; double_angle_rows indexes that word
-    after the StC rows. Other chains have one eval_mod_scale row per EvalMod level. lcr_min_special_bits: the
+    level runs on one limb. Other chains have one eval_mod_scale row per EvalMod level. lcr_min_special_bits: the
     level-conserving CtS keys need special primes P' of more than this many bits in all, and the backend gives them the
     fewest that reach it.
     Their key noise, about T N |m| q0 e / P' for T terms of plaintexts m at the CtS scale, must stay below the
@@ -100,7 +98,6 @@ class BootPrecision:
     sparse_secret_hw: int
     double_angle_stc_bits: int | None = None
     base_host_bits: int | None = None
-    double_angle_pipeline_bits: int | None = None
 
 
 BOOT_PRECISIONS = {
@@ -117,33 +114,32 @@ BOOT_PRECISIONS = {
     "full": BootPrecision(eval_mod_scale=53, stc_scale=30, per_n_slots=BOOT_PARAMS_PER_N_SLOTS,
                           lcr_min_special_bits=170, eval_mod_rows=((53,),) * 5 + ((61,), (61, 23)),
                           double_angle_rows=(6, 5, 6), exit_stc_scale=31, sparse_secret_hw=32),
-    # About 10 bits, for computations that tolerate it, at 2**12 to 2**14 slots: a chain small enough for N = 2**15 at
-    # 128 bits with 4 special primes of 57 bits (3 digits), with one DFT level fewer than "full" on each side. Its
-    # precision is the cosine's own rounding noise, which follows the cosine's primes, so the cosine takes 37-bit rows
-    # while q0 stays at 35 bits. The double angles, whose noise is far below it, share words with other primes: double
-    # angle 3 takes a 23-bit prime after the last cosine prime, double angle 2 a 31-bit prime before the first StC
-    # prime, and double angle 1 a 35-bit prime before the first pipeline prime. With EvalMod's exit at 2**40, every
-    # double angle keeps a scale of at least 2**31 after its rescale. The CtS primes are 32 bits, two fewer than the
-    # smallest that keeps the bootstrap at its error floor: they and double angle 2's 31-bit prime give up a little
-    # precision so that resnet20_n15's main keys fit the 128-bit bound. The ephemeral secret s~ has hamming weight
-    # h = 30. With b and a centered mod q0, every coefficient of b + a s~ is then below (h + 1) q0 / 2 = (K - 1/2) q0 in
-    # magnitude, so the value EvalMod sees stays inside the cosine's domain even for log_delta 1's largest messages, and
-    # ModRaise cannot fail. The sparse slot counts' last split component
-    # is small, since the level-conserving
-    # first CtS level's terms are its diagonals times the trace rotations. The StC primes are 26 bits, no narrower than
-    # a pipeline scale of 2**26, so that a pipeline can run its first ops on the input's StC rows
-    # (input_holds_stc_rows). The level-conserving keys' noise with two special primes is far below this bootstrap's
-    # error. Inputs need |x| <= 0.75 and a slot mean of at most about 0.1: with log_delta 1, the sine's cubic error on
-    # the largest coefficient EvalMod sees, the mean, stays near this bootstrap's error. The base word holds a 26-bit
-    # pipeline prime before q0, below the kernels' 2**62 together: a pipeline whose last word is that prime alone runs
-    # its last level on one limb.
+    # About 10 bits, for computations that tolerate it, at 2**12 to 2**14 slots: with a pipeline of two two-prime words,
+    # a chain of 12 words, small enough for N = 2**15 at 128 bits with 4 special primes of 57 bits (3 digits), with one
+    # DFT level fewer than "full" on each side. Its precision is the cosine's own rounding noise, which follows the
+    # cosine's primes, so the cosine takes 37-bit primes, one word each, while q0 stays at 35 bits. The other primes
+    # share words with primes dropped close to them, so that each word is gone soon after its first prime: the two
+    # 31-bit CtS primes share one, double angles 1 and 3 share one (a 35-bit and a 23-bit prime, with double angle 2
+    # dropped between them), double angle 2's 31-bit prime starts the first StC word, and the other two StC primes share
+    # the second. The CtS primes are three bits narrower than the smallest that keeps the bootstrap at its error floor:
+    # they and double angle 2's prime give up a little precision for the shorter chain. The double angles' noise is far
+    # below the cosine's: with EvalMod's exit at 2**40, each keeps a scale of at least 2**31 after its rescale. The
+    # ephemeral secret s~ has hamming weight h = 30. With b and a centered mod q0, every coefficient of b + a s~ is then
+    # below (h + 1) q0 / 2 = (K - 1/2) q0 in magnitude, so the value EvalMod sees stays inside the cosine's domain even
+    # for log_delta 1's largest messages, and ModRaise cannot fail. The sparse slot counts' last split component is
+    # small, since the level-conserving first CtS level's terms are its diagonals times the trace rotations. The StC
+    # primes are 26 bits, no narrower than a pipeline scale of 2**26, so that a pipeline can run its first ops on the
+    # input's StC rows (input_holds_stc_rows). The level-conserving keys' noise with two special primes is far below
+    # this bootstrap's error. Inputs need |x| <= 0.75 and a slot mean of at most about 0.1: with log_delta 1, the sine's
+    # cubic error on the largest coefficient EvalMod sees, the mean, stays near this bootstrap's error. The base word
+    # holds a 26-bit pipeline prime before q0, below the kernels' 2**62 together: a pipeline whose last word is that
+    # prime alone runs its last level on one limb.
     "low": BootPrecision(eval_mod_scale=35, stc_scale=26, per_n_slots={
-        12: ((5, 4, 3), 32, 1, 40),
-        13: ((5, 4, 4), 32, 1, 40),
-        14: ((4, 5, 5), 32, 1, 40),
-    }, lcr_min_special_bits=100, eval_mod_rows=((37,),) * 4 + ((60, 23),), double_angle_rows=(7, 5, 4),
-        exit_stc_scale=26, sparse_secret_hw=30, double_angle_stc_bits=31, base_host_bits=26,
-        double_angle_pipeline_bits=35),
+        12: ((5, 4, 3), 31, 1, 40),
+        13: ((5, 4, 4), 31, 1, 40),
+        14: ((4, 5, 5), 31, 1, 40),
+    }, lcr_min_special_bits=100, eval_mod_rows=((37,),) * 5 + ((58, 23),), double_angle_rows=(5, 6, 5),
+        exit_stc_scale=26, sparse_secret_hw=30, double_angle_stc_bits=31, base_host_bits=26),
 }
 
 
@@ -294,9 +290,6 @@ class BootstrappingParams:
             self.eval_mod_q_list_precision = self.get_q_list_precision(self.eval_mod_scale, self.n_cosine_levels + self.n_double_angle + self.n_arcsine_levels)
             self.double_angle_rows = None
         self.stc_q_list_precision = self.get_q_list_precision(self.stc_scale, self.dft_levels)
-        # the size of the double-angle prime at the start of the pipeline's first word, if there is one
-        self.double_angle_pipeline_bits = profile.double_angle_pipeline_bits if self.double_angle_rows is not None \
-            else None
         # the number of double-angle primes at the start of the first StC word
         self.double_angle_stc_primes = 0
         if self.double_angle_rows is not None and profile.double_angle_stc_bits is not None:
