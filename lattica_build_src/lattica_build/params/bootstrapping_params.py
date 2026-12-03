@@ -61,6 +61,13 @@ BOOT_PARAMS_PER_N_SLOTS = {
 LCR_MAX_TERMS = 192
 # The level-conserving first CtS level's keys need special primes of more than this many bits in all.
 LCR_MIN_SPECIAL_BITS = 170
+# The most bits of log QP any key may have for 128-bit security, by ring dimension: the lattice estimator's limits for
+# a secret key of hamming weight 192, where the cheapest attack is the sparse-secret hybrid.
+MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 809, 2 ** 16: 1638}
+# MAX_LOG_QP_128 is applied only to a secret key of at least this hamming weight, or a dense one (sk_hw 0). Their
+# limits are higher than these, while at weight 192 itself some hybrid attacks cost less than the estimator reports.
+MAX_LOG_QP_128_SK_HW = 1024
+SPECIAL_PRIME_BITS = 61
 
 
 class BootstrappingParams:

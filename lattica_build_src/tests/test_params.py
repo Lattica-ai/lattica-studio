@@ -93,6 +93,25 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert back.boot_params.lcr_first_cts == lcr
 
 
+@pytest.mark.parametrize("n, bootstrap, q_list, num_special_primes, sk_hw, expected", [
+    (2 ** 16, True, ((60, 30),) * 5, 9, 0, 13),     # one digit takes up to (1638 + 61) // 122 = 13 special primes
+    (2 ** 16, True, ((60, 30),) * 5, 14, 0, 14),    # never fewer than num_special_primes
+    (2 ** 15, False, ((60,),) * 5, 3, 0, 5),        # 300 bits of q: 300 // 61 + 1 = 5 special primes hold them in one digit
+    (2 ** 15, False, ((60,),) * 5, 3, 1024, 5),     # a sparse secret the bound holds for
+    (2 ** 15, False, ((60,),) * 5, 3, 64, 3),       # a secret sparser than the bound holds for
+    (2 ** 10, False, ((60,),) * 5, 3, 0, 3),        # no 128-bit bound known
+], ids=["2^16", "more-special-primes", "short-chain", "sparse-secret", "too-sparse-secret", "no-bound"])
+def test_chain_holds_the_special_primes_one_digit_can_take(n, bootstrap, q_list, num_special_primes, sk_hw, expected):
+    """The chain's special primes: the most a key of one digit can have within MAX_LOG_QP_128, no more than its rows
+    need, and at least num_special_primes. A chain without a bound that holds for its secret key has
+    num_special_primes."""
+    params = HomParams(n=n, full_q_list_precision=q_list, pt_scale=2 ** 30, num_special_primes=num_special_primes,
+                       sk_hw=sk_hw)
+    if bootstrap:
+        params.boot_params = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=n, special_bits=9 * 61)
+    assert len(ModulusChain(params).section_rows["special_primes"]) == expected
+
+
 @pytest.mark.parametrize("slim_boot, q_list", [
     (False, ((60, 30),) * 3 + ((30,),)), (False, ((40,),) * 4), (True, ((40,),) * 4)],
     ids=["two_prime_rows", "one_prime_rows", "slim"])
