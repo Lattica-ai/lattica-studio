@@ -166,33 +166,48 @@ def apply_drop_config(
         pt_scale=new_scale,
     )
 
-def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int], op_scale_up: int | None) -> HomValue:
+def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int], op_scale_up: int | None, target_output_scale: int | None = None) -> HomValue:
     """Optionally drop a single row/col based on an optional with_modswitch flag.
 
     if op_scale_up is None:
         if with_modswitch=True, scale-up by the same prime we later scale-down by (so overall scale remains the same).
         if with_modswitch=False, scale-up by the default pt_scale.
     if op_scale_up is a number, scale-up by that number.
+    if target_output_scale is a number, the op scales up by the factor that brings the output's pt_scale to
+    target_output_scale, so op_scale_up must be None.
 
     """
+    if op_scale_up is not None and target_output_scale is not None:
+        raise ValueError(f"Got both a scale-up for the op's constant ({op_scale_up}) and "
+                         f"target_output_scale={target_output_scale}: each one sets the constant's scale, give one.")
     if not with_modswitch:
         if op_scale_up is None:
             op_scale_up = hom_params.pt_scale
-        return input.make_copy(pt_scale=input.pt_scale * op_scale_up)
+        res = input.make_copy(pt_scale=input.pt_scale * op_scale_up)
+    else:
+        drop_config = _get_config_for_row_or_col(
+            hom_params.mod_chain, input.active_rows, input.active_cols, rows_budget=rows_budget
+        )
+        if op_scale_up is None:
+            op_scale_up = drop_config[2]
+        res = input.make_copy(pt_scale=input.pt_scale * op_scale_up)
+        res = apply_drop_config(hom_params.mod_chain, res, drop_config)
 
-    drop_config = _get_config_for_row_or_col(
-        hom_params.mod_chain, input.active_rows, input.active_cols, rows_budget=rows_budget
-    )
-    if op_scale_up is None:
-        op_scale_up = drop_config[2]
-    res = input.make_copy(pt_scale=input.pt_scale * op_scale_up)
+    if target_output_scale is None:
+        return res
+    return res.make_copy(pt_scale=target_output_scale)
 
-    return apply_drop_config(hom_params.mod_chain, res, drop_config)
-
-def infer_modswitch_by_num_levels(hom_params: 'HomParams', input: HomValue, num_levels: int, rows_budget: Sequence[int]) -> HomValue:
-    """Drop multiple rows/cols according to the `num_levels` param."""
-    for _ in range(num_levels):
-        input = infer_optional_modswitch(hom_params, input, True, rows_budget, op_scale_up=None)
+def infer_modswitch_by_num_levels(hom_params: 'HomParams', input: HomValue, num_levels: int, rows_budget: Sequence[int], target_output_scale: int | None = None) -> HomValue:
+    """Drop multiple rows/cols according to the `num_levels` param. If target_output_scale is a number, the last
+    level brings the output's pt_scale to it, which needs num_levels >= 1."""
+    if target_output_scale is not None and num_levels < 1:
+        raise ValueError(f"target_output_scale={target_output_scale} was given, but the op consumes no level here: "
+                         f"it multiplies by no constant whose scale could set the output's.")
+    for level in range(num_levels):
+        input = infer_optional_modswitch(
+            hom_params, input, True, rows_budget, op_scale_up=None,
+            target_output_scale=target_output_scale if level == num_levels - 1 else None,
+        )
     return input
 
 def _get_relative_new_indices(active_rows, target_rows):
@@ -254,8 +269,9 @@ def infer_adjust_levels_and_scale(shaped_output: HomValue, input_2: HomValue) ->
     return shaped_output.make_copy(active_rows=lower.active_rows, active_cols=lower.active_cols,
                                    pt_scale=lower.pt_scale)
 
-def init_levels_after_bootstrap(input, hom_params):
-    """Initialize the active rows and cols for a fresh ciphertext."""
+def init_levels_after_bootstrap(input, hom_params, target_output_scale=None):
+    """Initialize the active rows and cols for a fresh ciphertext. Its pt_scale is the input's, or
+    target_output_scale if it is a number."""
     mod_chain = hom_params.mod_chain
     rows = copy.deepcopy(mod_chain.section_rows["pipeline"])
     if hom_params.slim_boot:
@@ -263,5 +279,6 @@ def init_levels_after_bootstrap(input, hom_params):
     rows += mod_chain.section_rows["boot_base"]
     return input.make_copy(
         active_rows=mod_chain.full_active_rows[rows].tolist(),
-        active_cols=mod_chain.full_active_cols[rows].tolist()
+        active_cols=mod_chain.full_active_cols[rows].tolist(),
+        pt_scale=input.pt_scale if target_output_scale is None else target_output_scale,
     )
