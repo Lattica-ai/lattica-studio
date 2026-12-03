@@ -81,9 +81,12 @@ class BootPrecision:
     into the EvalMod rows followed by the StC rows), and the StC primes take exit_stc_scale bits. With
     double_angle_stc_bits, the first StC word holds a double-angle prime of that many bits before its StC prime.
     With base_host_bits, the base word holds a pipeline prime of that many bits before q0, so the pipeline's last
-    level runs on one limb. Other chains have one eval_mod_scale row per EvalMod level. lcr_min_special_bits: the
-    level-conserving CtS keys need special primes P' of more than this many bits in all, and the backend gives them the
-    fewest that reach it.
+    level runs on one limb. Other chains have one eval_mod_scale row per EvalMod level, and with
+    base_host_bits_without_exits their base word holds such a prime. With stc_primes, the StC section has that many
+    primes rather than one per DFT level: a bootstrap that runs more levels after EvalMod than the StC's DFT levels (one
+    with an activation and linear layers inside) takes them from the StC rows, then the pipeline's.
+    lcr_min_special_bits: the level-conserving CtS keys need special primes P' of more than this many bits in all, and
+    the backend gives them the fewest that reach it.
     Their key noise, about T N |m| q0 e / P' for T terms of plaintexts m at the CtS scale, must stay below the
     bootstrap's own error. sparse_secret_hw: the hamming weight of ModRaise's ephemeral secret (sparse-secret
     encapsulation: ModRaise switches q0 to that secret, raises the modulus, and switches back, so the wrap count |I|
@@ -98,6 +101,8 @@ class BootPrecision:
     sparse_secret_hw: int
     double_angle_stc_bits: int | None = None
     base_host_bits: int | None = None
+    base_host_bits_without_exits: int | None = None
+    stc_primes: int | None = None
 
 
 BOOT_PRECISIONS = {
@@ -140,6 +145,27 @@ BOOT_PRECISIONS = {
         14: ((4, 5, 5), 31, 1, 40),
     }, lcr_min_special_bits=100, eval_mod_rows=((37,),) * 5 + ((58, 23),), double_angle_rows=(5, 6, 5),
         exit_stc_scale=26, sparse_secret_hw=30, double_angle_stc_bits=31, base_host_bits=26),
+    # For bootstraps with an activation and the next linear layers inside, after EvalMod (HomFusedBootstrap), at 2**12
+    # to 2**14 slots and N = 2**15: a chain of 9 words, which keeps every key within the 128-bit bound with 5 special
+    # primes of 57 bits. The activation's coefficients take EvalMod's inverse sine, so the sine's distortion costs no
+    # precision, and log_delta is the smallest that keeps the sine invertible on inputs a little above 1 in magnitude: D
+    # sin(2 pi m / D) / (2 pi) increases on |m| < D / 4, so D = 2**3 covers |m| < 2, where 2**2 stops at 1. No slot
+    # count has an exit scale: EvalMod has one 31-bit prime per level, two to a word, and the fused bootstrap aims
+    # EvalMod's end at its activation's first prime. So the exit layout's fields are unused. q0 has 31 bits too. The StC
+    # section has 4 primes of 26 bits, the pipeline scale, rather than one per DFT level: with a pipeline word of two
+    # 26-bit primes and the 26-bit prime the base word holds before q0, a fused bootstrap has 7 levels after EvalMod, a
+    # degree-14 activation (4), S1 in two levels and one for the linear layers, and its output is on q0, the next
+    # bootstrap's input. A fresh input that holds the StC rows (input_holds_stc_rows) has the same 7 levels, for a first
+    # layer without a bootstrap. The CtS takes each split reversed, so its level-conserving first level has 2**3
+    # diagonals times 4 trace rotations at 2**12 slots, 2**4 times 2 at 2**13 and 2**5 at 2**14: 32 terms each. Its
+    # other two levels share one word of two 31-bit primes. The ephemeral secret and the level-conserving keys are the
+    # "low" profile's.
+    "nj": BootPrecision(eval_mod_scale=31, stc_scale=26, per_n_slots={
+        12: ((4, 5, 3), 31, 3, None),
+        13: ((4, 5, 4), 31, 3, None),
+        14: ((4, 5, 5), 31, 3, None),
+    }, lcr_min_special_bits=100, eval_mod_rows=(), double_angle_rows=(), exit_stc_scale=26, sparse_secret_hw=30,
+        base_host_bits_without_exits=26, stc_primes=4),
 }
 
 
@@ -289,12 +315,13 @@ class BootstrappingParams:
         else:
             self.eval_mod_q_list_precision = self.get_q_list_precision(self.eval_mod_scale, self.n_cosine_levels + self.n_double_angle + self.n_arcsine_levels)
             self.double_angle_rows = None
-        self.stc_q_list_precision = self.get_q_list_precision(self.stc_scale, self.dft_levels)
+        stc_primes = self.dft_levels if profile.stc_primes is None else profile.stc_primes
+        self.stc_q_list_precision = self.get_q_list_precision(self.stc_scale, stc_primes)
         # the number of double-angle primes at the start of the first StC word
         self.double_angle_stc_primes = 0
         if self.double_angle_rows is not None and profile.double_angle_stc_bits is not None:
             self.stc_q_list_precision = ((profile.double_angle_stc_bits + self.stc_scale, self.stc_scale),) \
-                + self.get_q_list_precision(self.stc_scale, self.dft_levels - 1)
+                + self.get_q_list_precision(self.stc_scale, stc_primes - 1)
             self.double_angle_stc_primes = 1
         self.k = BOOT_CONFIGURATION['k']
         self.sparse_secret_hw = profile.sparse_secret_hw
@@ -304,8 +331,10 @@ class BootstrappingParams:
         # The base word: q0, or a hosted pipeline prime and q0. The hosted prime comes first, so a pipeline rescale
         # drops it and leaves q0.
         self.base_row_precision = (self.q_base_precision,)
-        if self.double_angle_rows is not None and profile.base_host_bits is not None:
-            self.base_row_precision = (profile.base_host_bits + self.q_base_precision, self.q_base_precision)
+        host_bits = (profile.base_host_bits if self.double_angle_rows is not None
+                     else profile.base_host_bits_without_exits)
+        if host_bits is not None:
+            self.base_row_precision = (host_bits + self.q_base_precision, self.q_base_precision)
         # The tree evaluates degree d in ceil(log2(d + 1)) levels: n levels fit degree 2^n - 1.
         # The cosine is even (in y = x - 1/(4K), evaluated through z = T_2(y)), so its top degree is 2^n - 2.
         # Degree 2^n - 8 (24 at 5 levels) takes the same levels with fewer ciphertext products.
