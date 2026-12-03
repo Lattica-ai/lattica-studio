@@ -1,4 +1,5 @@
 import json
+import math
 
 import numpy as np
 import pytest
@@ -91,6 +92,18 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert d["boot_lcr_first_cts"] == lcr
     back = HomParams.from_dict({**d, "bootstrapping": True})
     assert back.boot_params.lcr_first_cts == lcr
+
+
+def test_lcr_chain_shares_a_double_angle_word_and_stays_below_the_word_limit():
+    """The REAL 2**15-slot level-conserving chain: double angles 1 and 3 share EvalMod's last word (7 rows for 8
+    levels), and every row's modulus stays below the kernels' 2**62, the StC's two-prime 62-bit words included."""
+    boot = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=2 ** 16, special_bits=9 * 61)
+    params = HomParams(n=2 ** 16, full_q_list_precision=((60, 30),) * 5, pt_scale=2 ** 30, num_special_primes=9)
+    params.boot_params = boot
+    chain = ModulusChain(params)
+    assert len(chain.section_rows["boot_eval"]) == 7
+    assert all(math.prod(primes) < 2 ** 62 for primes in chain.factors_per_row)
+    assert all(math.prod(chain.factors_per_row[row]) > 2 ** 61.9 for row in chain.section_rows["boot_stc"])
 
 
 @pytest.mark.parametrize("slim_boot, q_list", [
