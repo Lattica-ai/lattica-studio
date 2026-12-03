@@ -1,10 +1,13 @@
+import json
 import math
 
-import pytest
 import numpy as np
+import pytest
 
+from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
+from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
@@ -36,6 +39,34 @@ def test_serialize_records_the_consumption_order_with_row_budgets():
     assert params.consumption_order[:2] == (3, 4)
     assert set(params.consumption_order) == {0, 1, 2, 3, 4}
     assert HomParams.from_dict(params.to_dict()).consumption_order == params.consumption_order
+
+
+class _KeptSumTimesCustom(HomOp):
+    """sum(x) kept in every slot (period 1), times the additional input z."""
+
+    def __init__(self):
+        super().__init__()
+        self.keep, self.multiply = HomSumSlots(reduce_output=False), HomMul()
+
+    def forward(self, x, z):
+        return self.multiply(self.keep(x), z)
+
+
+def _serialized_with_custom_input(custom_n_slots: dict) -> dict:
+    """The graph of a pipeline on x (32 slots of a 256-slot ring) and an additional input z."""
+    params = HomParams(n=2 ** 9, full_q_list_precision=((60, 30),) * 4, pt_scale=2 ** 30, num_special_primes=1,
+                       n_slots=32)
+    pipeline = HomomorphicPipeline(hom=_KeptSumTimesCustom(), input_shape={'x': (32,), 'z': (32,)},
+                                   custom_n_slots=custom_n_slots)
+    return json.loads(pipeline.serialize(params)[0])
+
+
+@pytest.mark.parametrize('custom_n_slots, expected', [({}, 256), ({'z': 32}, 32)], ids=['left_out', 'given'])
+def test_custom_input_n_slots_is_an_int_from_serialization_on(custom_n_slots, expected):
+    """Left out, z is on the full ring: in the serialized custom_n_slots and in the trace (the product's n_slots)."""
+    graph = _serialized_with_custom_input(custom_n_slots)
+    assert graph['custom_n_slots'] == {'z': expected}
+    assert graph['pipeline_sections']['hom']['body_output']['n_slots'] == expected
 
 
 @pytest.mark.parametrize("n, slot_counts, special_bits, lcr", [
@@ -111,7 +142,7 @@ def test_low_precision_chain_fits_n_2_15_at_128_bits():
     n = 2 ** 15
     boot = BootstrappingParams.for_slot_counts(True, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n, special_bits=4 * 57,
                                                precision="low")
-    params = HomParams(n=n, full_q_list_precision=((26,), (52, 26), (52, 26)), pt_scale=2 ** 26, n_slots=2 ** 14,
+    params = HomParams(n=n, full_q_list_precision=((52, 26), (52, 26)), pt_scale=2 ** 26, n_slots=2 ** 14,
                        num_special_primes=4, special_prime_bits=57, boot_precision="low")
     params.boot_params = boot
     assert boot.lcr_first_cts and boot.exit_scale_for(2 ** 12) == 40
@@ -119,7 +150,7 @@ def test_low_precision_chain_fits_n_2_15_at_128_bits():
     base = chain.factors_per_row[chain.section_rows["boot_base"][0]]
     assert [int(math.log2(p)) for p in base] == [26, 35] and math.prod(base) < 2 ** 62
     q_rows = [row for name, rows in chain.section_rows.items() if name != "special_primes" for row in rows]
-    assert len(q_rows) == 13
+    assert len(q_rows) == 12 and all(math.prod(chain.factors_per_row[row]) < 2 ** 62 for row in q_rows)
     special = chain.section_rows["special_primes"]
     log_qp = sum(math.log2(math.prod(chain.factors_per_row[row])) for row in q_rows + special[:4])
     assert log_qp <= MAX_LOG_QP_128[n]
@@ -168,10 +199,9 @@ def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_b
 
 def test_fresh_input_holding_the_stc_rows_leaves_out_the_double_angle_prime():
     """With input_holds_stc_rows, a fresh ciphertext of the "low" profile holds the StC words, and of the first StC word
-    and the first pipeline word only their own prime: the double-angle primes at the start of those words belong to the
-    bootstrap."""
+    only its StC prime: the double-angle prime at the start of that word belongs to the bootstrap."""
     n = 2 ** 15
-    params = HomParams(n=n, full_q_list_precision=((26,), (52, 26), (52, 26)), pt_scale=2 ** 26, n_slots=2 ** 14,
+    params = HomParams(n=n, full_q_list_precision=((52, 26), (52, 26)), pt_scale=2 ** 26, n_slots=2 ** 14,
                        num_special_primes=4, special_prime_bits=57, boot_precision="low", input_holds_stc_rows=True)
     params.boot_params = BootstrappingParams.for_slot_counts(True, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n,
                                                              special_bits=4 * 57, precision="low")
@@ -180,4 +210,4 @@ def test_fresh_input_holding_the_stc_rows_leaves_out_the_double_angle_prime():
     first_stc = chain.section_rows["boot_stc"][0]
     assert first_stc in rows and params.boot_params.double_angle_stc_primes == 1
     assert cols[rows.index(first_stc)][:2] == [0, 1]
-    assert cols[rows.index(chain.section_rows["pipeline"][0])][:2] == [0, 1]
+    assert cols[rows.index(chain.section_rows["pipeline"][0])][:2] == [1, 1]
