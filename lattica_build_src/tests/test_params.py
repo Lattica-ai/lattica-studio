@@ -40,6 +40,16 @@ def test_serialize_records_the_consumption_order_with_row_budgets():
     assert HomParams.from_dict(params.to_dict()).consumption_order == params.consumption_order
 
 
+def test_params_carry_the_drawn_primes():
+    """to_dict writes the primes as strings, and from_dict rebuilds the same chain from them."""
+    pipeline = HomomorphicPipeline(hom=HomPolyEval(func=np.abs, degree=3), input_shape=(8,))
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2 ** 30, num_special_primes=1, n_slots=8)
+    pipeline.serialize(params)
+    sent = json.loads(json.dumps(params.to_dict()))
+    assert all(isinstance(p, str) for row in sent["factors_per_row"] for p in row)
+    assert HomParams.from_dict(sent).mod_chain.factors_per_row == params.mod_chain.factors_per_row
+
+
 class _KeptSumTimesCustom(HomOp):
     """sum(x) kept in every slot (period 1), times the additional input z."""
 
