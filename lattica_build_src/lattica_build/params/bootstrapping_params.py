@@ -43,10 +43,10 @@ BOOT_CONFIGURATION = {
 # coefficients, so they take more. Tuned per slot count on zero-mean amplitude-1 data; from 2**12 slots up, together
 # with the exit below, on the level-conserving chain at output scale 2**30.
 # An input with only q0 left must be at most 2 * q0 / 2**log_delta.
-# Last, on a level-conserving chain (lcr_first_cts), EvalMod's exit scale in bits. Double angles 1 and 3 share one
-# word there (LCR_EVAL_MOD_ROWS), so the double angles divide the scale by less than their squarings multiply it, and
-# the cosine is aimed so that EvalMod ends at 2**exit. The StC then brings exit - log_delta bits down to the output
-# scale: a higher exit keeps more precision in the double angles and leaves fewer bits to the StC's plaintexts.
+# Last, on a level-conserving chain (lcr_first_cts), EvalMod's exit scale in bits. The double angles there drop primes
+# that differ from their scales (LCR_EVAL_MOD_ROWS), so the cosine is aimed so that EvalMod ends at 2**exit. The StC
+# then brings exit - log_delta bits down to the output scale: a higher exit keeps more precision in the double angles
+# and leaves fewer bits to the StC's plaintexts.
 # Tuned per slot count at output scale 2**30, between the best REAL and the best COMPLEX exit. None: the slot count
 # has no such chain.
 BOOT_PARAMS_PER_N_SLOTS = {
@@ -57,10 +57,10 @@ BOOT_PARAMS_PER_N_SLOTS = {
     9:  ((4, 5), 47, 7, None),
     10: ((3, 3, 4), 45, 7, None),
     11: ((3, 3, 5), 46, 6, None),
-    12: ((3, 3, 3, 3), 45, 5, 64),
-    13: ((3, 3, 3, 4), 46, 5, 63),
-    14: ((3, 3, 4, 4), 47, 4, 62),
-    15: ((3, 4, 4, 4), 47, 3, 60),
+    12: ((3, 3, 3, 3), 45, 5, 61),
+    13: ((3, 3, 3, 4), 46, 5, 61),
+    14: ((3, 3, 4, 4), 47, 4, 59),
+    15: ((3, 4, 4, 4), 47, 3, 58),
 }
 
 
@@ -69,15 +69,19 @@ BOOT_PARAMS_PER_N_SLOTS = {
 LCR_MAX_TERMS = 192
 # The level-conserving first CtS level's keys need special primes of more than this many bits in all.
 LCR_MIN_SPECIAL_BITS = 170
-# A level-conserving chain's EvalMod rows, one word fewer than one per level: the cosine's rows, double angle 2's
-# row, then one word that double angles 1 and 3 share (a 38-bit and a 23-bit prime), last so that every row dropped
-# whole comes before the ones still active. A double angle's precision is the scale it keeps after its rescale, and
-# each later double angle doubles its error. Double angle 3's error is doubled by none, so it takes the small prime;
-# double angle 2 then keeps the scale (exit + 23) / 2, and double angle 1 gets its scale back from double angle 2's
-# 61-bit prime. LCR_DOUBLE_ANGLE_ROWS: the EvalMod row each double angle drops a prime of.
-LCR_EVAL_MOD_ROWS = ((53,),) * 5 + ((61,), (61, 23))
-LCR_DOUBLE_ANGLE_ROWS = (6, 5, 6)
-# A level-conserving chain's StC scale: its words hold two primes just below 2**31 (62-bit rows, the kernels' limit)
+# A level-conserving chain's EvalMod rows, one word fewer than one per level: the cosine's rows, then two words for the
+# three double angles, last so that every row dropped whole comes before the ones still active. Double angle i squares
+# its input and drops primes of d_i bits, so in bits its output scale s_i and its input's satisfy s_(i-1) =
+# (s_i + d_i) / 2, from s_3 = exit back to the cosine's output s_0. Its precision is the scale it keeps, and each
+# later double angle doubles its error. Double angle 1 keeps its input's scale when d_1 is about s_1, some 49 bits, more
+# than a word holds next to another double angle's prime, so it drops a prime of each word, 20 and 29 bits; double
+# angle 2 drops the first word's 42-bit prime, and double angle 3, whose error no later one doubles, the second word's
+# 33-bit one. Both are 62-bit words, the most a word may hold (WORD_LIMIT_BITS), so their primes come from just below
+# their powers of two. LCR_DOUBLE_ANGLE_ROWS: the EvalMod rows each double angle drops a prime of, the first prime
+# each row has left.
+LCR_EVAL_MOD_ROWS = ((53,),) * 5 + ((62, 42), (62, 33))
+LCR_DOUBLE_ANGLE_ROWS = ((5, 6), (5,), (6,))
+# A level-conserving chain's StC scale: its words hold two primes just below 2**31 (62-bit rows, WORD_LIMIT_BITS)
 # rather than 2**30, so the StC has room for the bits the higher EvalMod exit leaves it.
 LCR_STC_SCALE = 31
 
@@ -182,8 +186,8 @@ class BootstrappingParams:
 
     def exit_scale_for(self, n_slots: int) -> int | None:
         """EvalMod's exit scale, in bits, of a bootstrap of n_slots slots on a level-conserving chain, whose double
-        angles 1 and 3 share a word (LCR_EVAL_MOD_ROWS); None on the other chains, where EvalMod ends at its own
-        scale."""
+        angles drop the primes of their own words (LCR_EVAL_MOD_ROWS); None on the other chains, where EvalMod ends at
+        its own scale."""
         if self.double_angle_rows is None:
             return None
         return self._n_slots_entry(n_slots)[3]
@@ -218,7 +222,7 @@ class BootstrappingParams:
         self.n_cosine_levels = BOOT_CONFIGURATION['n_cosine_levels']
         self.n_arcsine_levels = BOOT_CONFIGURATION['n_arcsine_levels']
         self.cts_q_list_precision = self.get_q_list_precision(self.cts_scale, self.dft_levels - self.lcr_first_cts)
-        # The shared double-angle word needs every slot count's exit scale. A chain's DFT level count is its slot
+        # The double-angle words need every slot count's exit scale. A chain's DFT level count is its slot
         # counts' split length, and only the 4-level splits (2**12 to 2**15 slots, the production ones) have exits:
         # the chains of the shorter splits keep one EvalMod row per level.
         if self.lcr_first_cts and not self.slim_boot and all(
