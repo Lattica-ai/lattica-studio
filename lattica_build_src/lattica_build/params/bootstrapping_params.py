@@ -73,7 +73,7 @@ LCR_MIN_SPECIAL_BITS = 170
 # three double angles, last so that every row dropped whole comes before the ones still active. Double angle i squares
 # its input and drops primes of d_i bits, so in bits its output scale s_i and its input's satisfy s_(i-1) =
 # (s_i + d_i) / 2, from s_3 = exit back to the cosine's output s_0. Its precision is the scale it keeps, and each
-# later double angle doubles its error. Double angle 1 keeps its input's scale when d_1 is about s_1, some 49 bits, more
+# later double angle doubles its error. Double angle 1 keeps its input's scale when d_1 is about s_0, some 46 bits, more
 # than a word holds next to another double angle's prime, so it drops a prime of each word, 20 and 29 bits; double
 # angle 2 drops the first word's 42-bit prime, and double angle 3, whose error no later one doubles, the second word's
 # 33-bit one. Both are 62-bit words, the most a word may hold (WORD_LIMIT_BITS), so their primes come from just below
