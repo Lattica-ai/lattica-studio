@@ -125,9 +125,10 @@ def test_digits_hold_a_prime_and_keep_their_headroom_below_p(q_list, num_special
     assert params.g_base_bits == g_base_bits
 
 
-def test_lcr_chain_shares_a_double_angle_word_and_stays_below_the_word_limit():
-    """The REAL 2**15-slot level-conserving chain: double angles 1 and 3 share EvalMod's last word (7 rows for 8
-    levels), and every row's modulus stays below the kernels' 2**62, the StC's two-prime 62-bit words included."""
+def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
+    """The REAL 2**15-slot level-conserving chain: the three double angles drop the primes of EvalMod's last two
+    words (7 rows for 8 levels), and every row's modulus stays below 2**62 (WORD_LIMIT_BITS), the double angles' and
+    the StC's two-prime 62-bit words included."""
     boot = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=2 ** 16, special_bits=9 * 61)
     params = HomParams(n=2 ** 16, full_q_list_precision=((60, 30),) * 5, pt_scale=2 ** 30, num_special_primes=9)
     params.boot_params = boot
