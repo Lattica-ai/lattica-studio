@@ -12,7 +12,7 @@ from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
-from lattica_build.params.bootstrapping_params import BootstrappingParams
+from lattica_build.params.bootstrapping_params import MAX_LOG_QP_128, BootstrappingParams
 from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
 from lattica_build.params.params import HomParams
 
@@ -94,6 +94,35 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert back.boot_params.lcr_first_cts == lcr
 
 
+@pytest.mark.parametrize("n, bootstrap, q_list, num_special_primes, sk_hw, expected", [
+    (2 ** 16, True, ((60, 30),) * 5, 9, 0, 14),     # one digit takes up to (1683 + 61 + 8) // 122 = 14 special primes
+    (2 ** 16, True, ((60, 30),) * 5, 15, 0, 15),    # never fewer than num_special_primes
+    (2 ** 15, False, ((60,),) * 5, 3, 0, 6),        # 300 bits of q and 8 of headroom: 6 special primes hold them in one digit
+    (2 ** 15, False, ((60,),) * 5, 3, 1024, 6),     # a sparse secret the bound holds for
+    (2 ** 15, False, ((60,),) * 5, 3, 64, 3),       # a secret sparser than the bound holds for
+    (2 ** 10, False, ((60,),) * 5, 3, 0, 3),        # no 128-bit bound known
+], ids=["2^16", "more-special-primes", "short-chain", "sparse-secret", "too-sparse-secret", "no-bound"])
+def test_chain_holds_the_special_primes_one_digit_can_take(n, bootstrap, q_list, num_special_primes, sk_hw, expected):
+    """The chain's special primes: the most a key of one digit can have within MAX_LOG_QP_128, no more than its rows
+    need, and at least num_special_primes. A chain without a bound that holds for its secret key has
+    num_special_primes."""
+    params = HomParams(n=n, full_q_list_precision=q_list, pt_scale=2 ** 30, num_special_primes=num_special_primes,
+                       sk_hw=sk_hw)
+    if bootstrap:
+        params.boot_params = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=n, special_bits=9 * 61)
+    assert len(ModulusChain(params).section_rows["special_primes"]) == expected
+
+
+@pytest.mark.parametrize("q_list, num_special_primes, g_base_bits", [
+    (((61,), (61,)), 1, 61),        # one special prime: a digit holds one 61-bit prime
+    (((60, 30),) * 5, 9, 9 * 61 - 8),
+], ids=["one-special-prime", "nine-special-primes"])
+def test_digits_hold_a_prime_and_keep_their_headroom_below_p(q_list, num_special_primes, g_base_bits):
+    """The digits stay DIGIT_HEADROOM_BITS below the special primes' product, unless that is less than one prime."""
+    params = HomParams(n=2 ** 10, full_q_list_precision=q_list, pt_scale=2 ** 30, num_special_primes=num_special_primes)
+    assert params.g_base_bits == g_base_bits
+
+
 def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
     """The REAL 2**15-slot level-conserving chain: the three double angles drop the primes of EvalMod's last two
     words (7 rows for 8 levels), and every row's modulus stays below 2**62 (WORD_LIMIT_BITS), the double angles' and
@@ -105,6 +134,35 @@ def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
     assert len(chain.section_rows["boot_eval"]) == 7
     assert all(math.prod(primes) < 2 ** 62 for primes in chain.factors_per_row)
     assert all(math.prod(chain.factors_per_row[row]) > 2 ** 61.9 for row in chain.section_rows["boot_stc"])
+
+
+def test_low_precision_chain_fits_n_2_15_at_128_bits():
+    """The "low" profile's chain for ResNet-20 at N = 2**15 (bootstraps at 2**12 to 2**14 slots, resnet20_n15's rows
+    after them, 4 special primes of 57 bits) runs EvalMod on the profile's rows, its base word holds a 26-bit prime and
+    q0 below 2**62, every key fits MAX_LOG_QP_128, and serialization keeps the profile and the special primes."""
+    n = 2 ** 15
+    boot = BootstrappingParams.for_slot_counts(True, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n, special_bits=4 * 57,
+                                               precision="low")
+    params = HomParams(n=n, full_q_list_precision=((26,), (52, 26), (52, 26)), pt_scale=2 ** 26, n_slots=2 ** 14,
+                       num_special_primes=4, special_prime_bits=57, boot_precision="low")
+    params.boot_params = boot
+    assert boot.lcr_first_cts and boot.exit_scale_for(2 ** 12) == 38
+    chain = ModulusChain(params)
+    base = chain.factors_per_row[chain.section_rows["boot_base"][0]]
+    assert [int(math.log2(p)) for p in base] == [26, 35] and math.prod(base) < 2 ** 62
+    q_rows = [row for name, rows in chain.section_rows.items() if name != "special_primes" for row in rows]
+    special = chain.section_rows["special_primes"]
+    log_qp = sum(math.log2(math.prod(chain.factors_per_row[row])) for row in q_rows + special[:4])
+    assert log_qp <= MAX_LOG_QP_128[n]
+    back = HomParams.from_dict({**params.to_dict(), "bootstrapping": True})
+    assert back.boot_params.q_list_precision == boot.q_list_precision
+    assert (back.num_special_primes, back.special_prime_bits) == (4, 57)
+
+
+def test_unknown_boot_precision_is_refused():
+    with pytest.raises(ValueError, match="boot_precision must be one of"):
+        HomParams(n=2 ** 15, full_q_list_precision=((60,),), pt_scale=2 ** 30, num_special_primes=3,
+                  boot_precision="medium")
 
 
 @pytest.mark.parametrize("slim_boot, q_list", [
