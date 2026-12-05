@@ -1,0 +1,85 @@
+"""See `operators/fhe/README.md` for usage details."""
+
+import math
+
+import torch
+
+from lattica_build.base_classes.hom_value import HomValue
+from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
+from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
+from lattica_build.serialization.hom_op_pb2 import HomOpType
+
+
+class HomFusedBootstrap(HomFusedSlotsToCoefs):
+    """A complex bootstrap of a coefficient-encoded map, with an activation and the next linear layers inside.
+
+    ModRaise, CoefsToSlots and EvalMod put the map's values in slots. EvalMod returns s = D sin(2 pi m / D) / (2 pi) for
+    a value m, D = 2**log_delta, and the activation evaluates a Chebyshev series per channel on
+    t = s / activation_bound, so its coefficients must take the inverse sine. Then HomFusedSlotsToCoefs's S1 and tails
+    run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
+    returns the activation's values instead: (2 n_slots,) in S1 order, which needs 2 n_slots <= internal_n.
+
+    Input: a coefficient-encoded map in NjLayout(in_channels, in_phases), (n_slots,) for its 2 n_slots values (in the
+    clear, x + i y as HomFusedSlotsToCoefs outputs it). data: the activation [in_channels, degree + 1], lowest degree
+    first, then the tails' tensors as HomFusedSlotsToCoefs takes them. Output: as HomFusedSlotsToCoefs's.
+    Levels: after EvalMod the ciphertext holds the StC rows, the pipeline's and the base word; the activation's levels,
+    then (with tails) one per S1 level and one for the tails come from those rows in order. EvalMod ends at the scale
+    of the activation's first prime, which the output keeps unless target_output_scale sets it.
+
+    Args:
+        in_channels, in_phases: The input map's NjLayout.
+        tails: The tails, as HomFusedSlotsToCoefs's; [] for the activation's values.
+        s1_levels: S1's stage counts per level, as HomFusedSlotsToCoefs's.
+        activation_bound: The bound on |s| that t = s / activation_bound keeps in [-1, 1].
+        log_delta: The chain's log_delta for the input's slot count: the bootstrap's headroom q0 / |m| in bits.
+        target_output_scale: The output's scale; None keeps the activation's.
+    """
+
+    OP_TYPE = HomOpType.FusedBootstrap
+
+    def __init__(self, in_channels: int, in_phases: int, tails: list[dict], s1_levels, activation_bound: float,
+                 log_delta: int, target_output_scale: int | None = None) -> None:
+        super(HomFusedSlotsToCoefs, self).__init__()   # no input_order: the input is coefficient-encoded
+        self.in_channels = in_channels
+        self.in_phases = in_phases
+        self.tails = tails
+        self.s1_levels = tuple(s1_levels)
+        self.activation_bound = activation_bound
+        self.log_delta = log_delta
+        self.target_output_scale = target_output_scale
+
+    def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
+        size = NjLayout(self.in_channels, self.in_phases).size
+        if input.tensor_shape != (size // 2,):
+            raise ValueError(f"HomFusedBootstrap takes the {size} values of its input map coefficient-encoded, as "
+                             f"({size // 2},); got {input.tensor_shape}")
+        if self.tails:
+            return self._tails_output(input)
+        if size > internal_n:
+            raise ValueError(f"the activation's {size} values must fit the ring's {internal_n} slots")
+        return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
+
+    def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
+        mod_chain = hom_params.mod_chain
+        rows = [row for name in ("boot_stc", "pipeline", "boot_base") for row in mod_chain.section_rows[name]]
+        output = input.make_copy(active_rows=mod_chain.full_active_rows[rows].tolist(),
+                                 active_cols=mod_chain.full_active_cols[rows].tolist(),
+                                 pt_scale=mod_chain.factors_per_row[rows[0]][0])
+        num_levels = math.ceil(math.log2(self._data()[0].shape[-1]))
+        if self.tails:
+            num_levels += len(self.s1_levels) + 1
+        output = infer_modswitch_by_num_levels(hom_params, output, num_levels=num_levels, rows_budget=None)
+        return output if self.target_output_scale is None else output.make_copy(pt_scale=self.target_output_scale)
+
+    def forward_clear(self, input):
+        activation, *tails_data = self._data()
+        layout = NjLayout(self.in_channels, self.in_phases)
+        d = 2.0 ** self.log_delta
+        s = d * torch.sin(2 * math.pi * torch.cat((input.real, input.imag)) / d) / (2 * math.pi)
+        polynomials = HomPolyEvalElementwise(dims=(self.in_channels, 1, 1, activation.shape[-1])).set_data(activation)
+        x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
+        if not self.tails:
+            return bit_reverse_slices(layout.pack(x))
+        return self._apply_tails(x, tails_data)

@@ -285,13 +285,13 @@ class HomomorphicPipeline:
         return {'accuracy': float(accuracy)}
 
     def _bootstrap_slot_counts(self, hom_params) -> set:
-        """The slot counts the pipeline bootstraps: the input n_slots of every Bootstrap op and of a RingSwitch (which
-        bootstraps the switched ciphertext at its own n_slots), from a trace of shapes only (it needs no modulus
-        chain)."""
+        """The slot counts the pipeline bootstraps: the input n_slots of every Bootstrap and FusedBootstrap op and of a
+        RingSwitch (which bootstraps the switched ciphertext at its own n_slots), from a trace of shapes only (it needs
+        no modulus chain)."""
         slot_counts = set()
 
         def record(op, inputs):
-            if op.OP_TYPE in (HomOpType.Bootstrap, HomOpType.RingSwitch):
+            if op.OP_TYPE in (HomOpType.Bootstrap, HomOpType.FusedBootstrap, HomOpType.RingSwitch):
                 slot_counts.add(inputs[0].n_slots)
 
         self._serialize_pipeline_sections({}, hom_params, shapes_only=True, on_leaf_op=record)
@@ -328,7 +328,8 @@ class HomomorphicPipeline:
         else:
             hom_params.ring_switch_params = None
 
-        needs_boot = ring_switch_input or any(op.OP_TYPE == HomOpType.Bootstrap for op in leaves)
+        needs_boot = ring_switch_input or any(op.OP_TYPE in (HomOpType.Bootstrap, HomOpType.FusedBootstrap)
+                                              for op in leaves)
         hom_params.boot_params = None
         if needs_boot:
             # the chain serves exactly the slot counts the pipeline bootstraps, which ops on the way may have changed

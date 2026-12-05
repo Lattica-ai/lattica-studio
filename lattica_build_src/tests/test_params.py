@@ -3,6 +3,7 @@ import math
 
 import numpy as np
 import pytest
+import torch
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
@@ -10,6 +11,7 @@ from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
+from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import MAX_LOG_QP_128, BootstrappingParams
@@ -158,6 +160,33 @@ def test_low_precision_chain_fits_n_2_15_at_128_bits():
     back = HomParams.from_dict({**params.to_dict(), "bootstrapping": True})
     assert back.boot_params.q_list_precision == boot.q_list_precision
     assert (back.num_special_primes, back.special_prime_bits) == (4, 57)
+
+
+def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
+    """The "nj" profile's chain at N = 2**15 (bootstraps at 2**12 to 2**14 slots, one pipeline word of two 26-bit
+    primes, 5 special primes of 57 bits): 9 words, 4 StC primes of 26 bits, a base word of a 26-bit prime and q0, every
+    key within MAX_LOG_QP_128. A fresh input holding the StC rows and a fused bootstrap's activation, S1 and tails both
+    have 7 levels: the bootstrap's output is on q0 alone, at its target scale."""
+    n = 2 ** 15
+    params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
+                       special_prime_bits=57, real_boot=False, boot_precision="nj", input_holds_stc_rows=True)
+    params.boot_params = BootstrappingParams.for_slot_counts(False, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n,
+                                                             special_bits=5 * 57, precision="nj")
+    chain = params.mod_chain = ModulusChain(params)
+    rows = chain.section_rows
+    bits = {name: [round(math.log2(p)) for row in rows[name] for p in chain.factors_per_row[row]] for name in rows}
+    assert bits["boot_stc"] == [26] * 4 and bits["boot_base"] == [26, 31]
+    q_rows = [row for name in rows if name != "special_primes" for row in rows[name]]
+    assert len(q_rows) == 9 and all(math.prod(chain.factors_per_row[row]) < 2 ** 62 for row in q_rows)
+    log_qp = sum(math.log2(math.prod(chain.factors_per_row[row])) for row in q_rows + rows["special_primes"][:5])
+    assert log_qp <= MAX_LOG_QP_128[n]
+    _, cols = init_active_rows_cols(params)
+    assert sum(map(sum, cols)) == 7 + 1
+    q0 = HomValue(tensor_shape=(2 ** 14,), active_rows=rows["boot_base"], active_cols=[[0, 1]], pt_scale=2 ** 28)
+    boot = HomFusedBootstrap(16, 4, [{"kind": "scale"}], (4, 3), 1.0, 3, 2 ** 28).set_data(
+        torch.zeros(16, 15), torch.ones(16))
+    out = boot.infer_output_level_and_scale(q0, hom_params=params)
+    assert (out.active_rows, out.active_cols, out.pt_scale) == (rows["boot_base"], [[0, 1]], 2 ** 28)
 
 
 def test_unknown_boot_precision_is_refused():
