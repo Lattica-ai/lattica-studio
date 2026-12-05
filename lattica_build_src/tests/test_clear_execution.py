@@ -24,6 +24,7 @@ from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.polynomials.h_poly_indicator import HomHermiteIndicator
 from lattica_build.operators.polynomials.h_square import HomSquare
 from lattica_build.operators.shape.h_reshape import HomReshape
@@ -245,6 +246,19 @@ def test_polynomial_clear_prepends_coefficient_batch_dimensions():
     # Chebyshev coefficients, lowest degree first, of x and 2*x**2 - 1.
     op = HomPolyEvalBase([[0., 1., 0.], [0., 0., 1.]])
     torch.testing.assert_close(op(x), torch.stack((x, 2 * x.square() - 1)))
+
+
+def test_polynomial_elementwise_takes_each_elements_own_polynomial():
+    """Coefficients per row, shared along the row (a size-1 axis): row 0 evaluates x, row 1 2*x**2 - 1. The traced
+    pipeline gives the same."""
+    x = torch.tensor([[0., .25, -.5], [.5, 1., -1.]], dtype=torch.float64)
+    op = HomPolyEvalElementwise(dims=(2, 1, 3)).set_data(
+        torch.tensor([[[0., 1., 0.]], [[0., 0., 1.]]], dtype=torch.float64))
+    expected = torch.stack((x[0], 2 * x[1].square() - 1))
+    torch.testing.assert_close(op(x), expected)
+    pipeline = HomomorphicPipeline(hom=op, input_shape=(2, 3))
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), expected)
 
 
 @pytest.mark.parametrize("num_bins", [4, 8])
@@ -547,7 +561,9 @@ def test_bitonic_sort_composite_example_sorts_input():
     example.verify_results(result, expected)
 
 
-def test_resnet_composite_example_matches_pretrained_model():
+@pytest.mark.parametrize("module", ["resnet20", "resnet20_n15"])
+def test_resnet_composite_example_matches_pretrained_model(module):
+    import importlib
     from lattica_build.examples.advanced import resnet20
 
     examples_data = (
@@ -563,15 +579,10 @@ def test_resnet_composite_example_matches_pretrained_model():
 
     sample_index = random.Random(0).randrange(len(batch[b"labels"]))
     raw_image, _ = resnet20.Pipeline.load_cifar_sample(sample_index)
-    reference_model = torch.hub.load(
-        "chenyaofo/pytorch-cifar-models",
-        "cifar10_resnet20",
-        pretrained=True,
-        verbose=False,
-    ).eval()
-    example = resnet20.Pipeline()
+    example = importlib.import_module(f"lattica_build.examples.advanced.{module}").Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
+    reference_model = example._model
     with torch.no_grad():
         expected_class = reference_model(
             resnet20.Pipeline.normalize(raw_image).to(torch.float32).reshape(1, 3, 32, 32)

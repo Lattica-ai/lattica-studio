@@ -7,12 +7,7 @@ BOOT_CONFIGURATION = {
     'n_cosine_levels' : 5,
     'n_double_angle' : 3,
     'n_arcsine_levels' : 0,
-    # Sparse-secret encapsulation: ModRaise switches q0 to an ephemeral secret
-    # of this hamming weight, raises the modulus, and switches back, so the
-    # wrap count |I| depends on it rather than on sk_hw. ModRaise always
-    # encapsulates, so it must be nonzero.
-    'sparse_secret_hw' : 32,
-    # Bound on the ModRaise wrap count |I|. With the H=32 ephemeral secret, K=16 fails with
+    # Bound on the ModRaise wrap count |I|. With the "full" profile's H=32 ephemeral secret, K=16 fails with
     # probability 2^-138.7 for 2^15 slots (eprint 2022/024).
     'k' : 16,
 
@@ -63,11 +58,11 @@ BOOT_PARAMS_PER_N_SLOTS = {
 # per rotation of the SubSum trace in a sparse bootstrap.
 LCR_MAX_TERMS = 192
 # The most bits of log QP any key may have for 128-bit security under the secret key (hamming weight 1024), by ring
-# dimension. 2**15: the lattice estimator crosses 128 bits at 866, less 2 bits of margin. 2**16: the cheapest attack
-# is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries the N rotations x^i s of the secret
-# (ePrint 2026/279, 2026/366); in the MATZOV cost model it crosses 128 bits at 1686, less 2 bits of margin. 2**14
-# keeps the hamming-weight-192 limit, which is below the hamming-weight-1024 one.
-MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 864, 2 ** 16: 1683}
+# dimension. The cheapest attack is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries the N
+# rotations x^i s of the secret (ePrint 2026/279, 2026/366): in the MATZOV cost model it crosses 128 bits at 838 for
+# 2**15 and at 1686 for 2**16, and each bound is 2 bits below that. 2**14 keeps the hamming-weight-192 limit, which is
+# below the hamming-weight-1024 one.
+MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 836, 2 ** 16: 1683}
 # MAX_LOG_QP_128 holds for a secret key of at least this hamming weight, and for a dense one (sk_hw 0).
 MAX_LOG_QP_128_SK_HW = 1024
 # A key switch's noise grows with its largest digit over the special primes' product P: every digit stays this many
@@ -91,7 +86,9 @@ class BootPrecision:
     level-conserving CtS keys need special primes P' of more than this many bits in all, and the backend gives them the
     fewest that reach it.
     Their key noise, about T N |m| q0 e / P' for T terms of plaintexts m at the CtS scale, must stay below the
-    bootstrap's own error."""
+    bootstrap's own error. sparse_secret_hw: the hamming weight of ModRaise's ephemeral secret (sparse-secret
+    encapsulation: ModRaise switches q0 to that secret, raises the modulus, and switches back, so the wrap count |I|
+    depends on it rather than on sk_hw)."""
     eval_mod_scale: int
     stc_scale: int
     per_n_slots: dict[int, tuple[tuple[int, ...], int, int, int | None]]
@@ -99,6 +96,7 @@ class BootPrecision:
     eval_mod_rows: tuple[tuple[int, ...], ...]
     double_angle_rows: tuple[tuple[int, ...], ...]
     exit_stc_scale: int
+    sparse_secret_hw: int
     double_angle_stc_bits: int | None = None
     base_host_bits: int | None = None
 
@@ -119,27 +117,33 @@ BOOT_PRECISIONS = {
     # rows) rather than 2**30, so the StC has room for the bits the higher EvalMod exit leaves it.
     "full": BootPrecision(eval_mod_scale=53, stc_scale=30, per_n_slots=BOOT_PARAMS_PER_N_SLOTS,
                           lcr_min_special_bits=170, eval_mod_rows=((53,),) * 5 + ((62, 42), (62, 33)),
-                          double_angle_rows=((5, 6), (5,), (6,)), exit_stc_scale=31),
-    # About 10 bits, for computations that tolerate it, at 2**12 to 2**14 slots: a chain small enough for N = 2**15 at
-    # 128 bits with 4 special primes of 57 bits (3 digits), with one DFT level fewer than "full" on each side. Its
-    # precision is the cosine's own rounding noise, which follows the cosine's primes, so the cosine takes 37-bit rows
-    # while q0 stays at 35 bits. The double angles, whose noise is far below it, share words with other primes: double
-    # angles 1 and 3 take a 35-bit and a 26-bit prime of one word, and double angle 2 a 33-bit prime that shares the
-    # first StC word with the first StC prime. With EvalMod's exit at 2**38, every double angle keeps a scale of at
-    # least 2**32 after its rescale. The sparse slot counts' last split component is small, since the level-conserving
-    # first CtS level's terms are its diagonals times the trace rotations. The StC primes are 26 bits, no narrower than
-    # a pipeline scale of 2**26, so that a pipeline can run its first ops on the input's StC rows
-    # (input_holds_stc_rows). The level-conserving keys' noise with two special primes is far below this bootstrap's
-    # error. Inputs need |x| <= 0.75 and a slot mean of at most about 0.1: with log_delta 1, the sine's cubic error on
-    # the largest coefficient EvalMod sees, the mean, stays near this bootstrap's error. The base word holds a 26-bit
-    # pipeline prime before q0, below the kernels' 2**62 together: a pipeline whose last word is that prime alone runs
-    # its last level on one limb.
+                          double_angle_rows=((5, 6), (5,), (6,)), exit_stc_scale=31, sparse_secret_hw=32),
+    # About 10 bits, for computations that tolerate it, at 2**12 to 2**14 slots: with a pipeline of two two-prime words,
+    # a chain of 12 words, small enough for N = 2**15 at 128 bits with 4 special primes of 57 bits (3 digits), with one
+    # DFT level fewer than "full" on each side. Its precision is the cosine's own rounding noise, which follows the
+    # cosine's primes, so the cosine takes 37-bit primes, one word each, while q0 stays at 35 bits. The other primes
+    # share words with primes dropped close to them, so that each word is gone soon after its first prime: the two
+    # 31-bit CtS primes share one, double angles 1 and 3 share one (a 35-bit and a 23-bit prime, with double angle 2
+    # dropped between them), double angle 2's 31-bit prime starts the first StC word, and the other two StC primes share
+    # the second. The CtS primes are three bits narrower than the smallest that keeps the bootstrap at its error floor:
+    # they and double angle 2's prime give up a little precision for the shorter chain. The double angles' noise is far
+    # below the cosine's: with EvalMod's exit at 2**40, each keeps a scale of at least 2**31 after its rescale. The
+    # ephemeral secret s~ has hamming weight h = 30. With b and a centered mod q0, every coefficient of b + a s~ is then
+    # below (h + 1) q0 / 2 = (K - 1/2) q0 in magnitude, so the value EvalMod sees stays inside the cosine's domain even
+    # for log_delta 1's largest messages, and ModRaise cannot fail. The sparse slot counts' last split component is
+    # small, since the level-conserving first CtS level's terms are its diagonals times the trace rotations. The StC
+    # primes are 26 bits, no narrower than a pipeline scale of 2**26, so that a pipeline can run its first ops on the
+    # input's StC rows (input_holds_stc_rows). The level-conserving keys' noise with two special primes is far below
+    # this bootstrap's error. Inputs need |x| <= 0.75 and a slot mean of at most about 0.1: with log_delta 1, the sine's
+    # cubic error on the largest coefficient EvalMod sees, the mean, stays near this bootstrap's error. The base word
+    # holds a 26-bit pipeline prime before q0, below the kernels' 2**62 together: a pipeline whose last word is that
+    # prime alone runs its last level on one limb.
     "low": BootPrecision(eval_mod_scale=35, stc_scale=26, per_n_slots={
-        12: ((5, 4, 3), 34, 1, 38),
-        13: ((5, 4, 4), 34, 1, 38),
-        14: ((4, 5, 5), 34, 1, 38),
-    }, lcr_min_special_bits=100, eval_mod_rows=((37,),) * 5 + ((61, 26),), double_angle_rows=((5,), (6,), (5,)),
-        exit_stc_scale=26, double_angle_stc_bits=33, base_host_bits=26),
+        12: ((5, 4, 3), 31, 1, 40),
+        13: ((5, 4, 4), 31, 1, 40),
+        14: ((4, 5, 5), 31, 1, 40),
+    }, lcr_min_special_bits=100, eval_mod_rows=((37,),) * 5 + ((58, 23),), double_angle_rows=((5,), (6,), (5,)),
+        exit_stc_scale=26, sparse_secret_hw=30, double_angle_stc_bits=31, base_host_bits=26),
 }
 
 
@@ -297,7 +301,7 @@ class BootstrappingParams:
                 + self.get_q_list_precision(self.stc_scale, self.dft_levels - 1)
             self.double_angle_stc_primes = 1
         self.k = BOOT_CONFIGURATION['k']
-        self.sparse_secret_hw = BOOT_CONFIGURATION['sparse_secret_hw']
+        self.sparse_secret_hw = profile.sparse_secret_hw
         self.q_list_precision = self.cts_q_list_precision +  self.eval_mod_q_list_precision + self.stc_q_list_precision
         # q0, the ModRaise base modulus, has the EvalMod prime size
         self.q_base_precision = self.eval_mod_scale

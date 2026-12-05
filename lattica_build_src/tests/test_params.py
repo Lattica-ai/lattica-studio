@@ -13,7 +13,7 @@ from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import MAX_LOG_QP_128, BootstrappingParams
-from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch, init_active_rows_cols
 from lattica_build.params.params import HomParams
 
 
@@ -143,14 +143,15 @@ def test_low_precision_chain_fits_n_2_15_at_128_bits():
     n = 2 ** 15
     boot = BootstrappingParams.for_slot_counts(True, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n, special_bits=4 * 57,
                                                precision="low")
-    params = HomParams(n=n, full_q_list_precision=((26,), (52, 26), (52, 26)), pt_scale=2 ** 26, n_slots=2 ** 14,
+    params = HomParams(n=n, full_q_list_precision=((52, 26), (52, 26)), pt_scale=2 ** 26, n_slots=2 ** 14,
                        num_special_primes=4, special_prime_bits=57, boot_precision="low")
     params.boot_params = boot
-    assert boot.lcr_first_cts and boot.exit_scale_for(2 ** 12) == 38
+    assert boot.lcr_first_cts and boot.exit_scale_for(2 ** 12) == 40
     chain = ModulusChain(params)
     base = chain.factors_per_row[chain.section_rows["boot_base"][0]]
     assert [int(math.log2(p)) for p in base] == [26, 35] and math.prod(base) < 2 ** 62
     q_rows = [row for name, rows in chain.section_rows.items() if name != "special_primes" for row in rows]
+    assert len(q_rows) == 12 and all(math.prod(chain.factors_per_row[row]) < 2 ** 62 for row in q_rows)
     special = chain.section_rows["special_primes"]
     log_qp = sum(math.log2(math.prod(chain.factors_per_row[row])) for row in q_rows + special[:4])
     assert log_qp <= MAX_LOG_QP_128[n]
@@ -195,3 +196,19 @@ def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_b
                 value = infer_optional_modswitch(params, value, True, budget, op_scale_up=None)
                 assert mod_chain.drop_order[-1] == first
         assert value.active_rows == [row for row in start if not any(row in rows[s] for s in sections)]
+
+
+def test_fresh_input_holding_the_stc_rows_leaves_out_the_double_angle_prime():
+    """With input_holds_stc_rows, a fresh ciphertext of the "low" profile holds the StC words, and of the first StC word
+    only its StC prime: the double-angle prime at the start of that word belongs to the bootstrap."""
+    n = 2 ** 15
+    params = HomParams(n=n, full_q_list_precision=((52, 26), (52, 26)), pt_scale=2 ** 26, n_slots=2 ** 14,
+                       num_special_primes=4, special_prime_bits=57, boot_precision="low", input_holds_stc_rows=True)
+    params.boot_params = BootstrappingParams.for_slot_counts(True, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n,
+                                                             special_bits=4 * 57, precision="low")
+    chain = params.mod_chain = ModulusChain(params)   # as the pipeline sets it
+    rows, cols = init_active_rows_cols(params)
+    first_stc = chain.section_rows["boot_stc"][0]
+    assert first_stc in rows and params.boot_params.double_angle_stc_primes == 1
+    assert cols[rows.index(first_stc)][:2] == [0, 1]
+    assert cols[rows.index(chain.section_rows["pipeline"][0])][:2] == [1, 1]
