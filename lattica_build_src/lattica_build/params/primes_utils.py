@@ -56,11 +56,11 @@ def get_primes_from_precisions_list(full_q_list_precision):
                         for (bits, below), (need, have) in shortages.items())
         raise RuntimeError(f"Insufficient primes: {msg}")
 
-    # Each pool is ascending, so the prime closest to 2**bits is the first of a pool above 2**bits and the last of a
-    # pool below it. Popping keeps the primes unique.
+    # Each pool starts with the prime closest to 2**bits (good_primes.json ascends, good_primes_below.json descends).
+    # Popping keeps the primes unique.
     assigned = []
-    for bits, below in precisions:
-        prime = pools[(bits, below)].pop(-1 if below else 0)
+    for p in precisions:
+        prime = pools[p].pop(0)
         assigned.append(prime)
 
     # Pack back to same shape
