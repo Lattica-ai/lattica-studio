@@ -15,6 +15,7 @@ from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.ml.h_avg_pool import HomAvgPool
+from lattica_build.operators.ml.h_batch_norm import HomBatchNorm
 from lattica_build.operators.ml.h_conv import HomConv, HomConvBnFused
 from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
@@ -187,6 +188,9 @@ OPS_WITH_TARGET_OUTPUT_SCALE = {
         lambda target: HomConv(2, 2, 3, stride=1, padding=1, image_hw=(5, 5), target_output_scale=target).set_data(
             torch.rand(2, 2, 3, 3)), (2, 25), {'n_axis': -1}),
     'avg_pool': (lambda target: HomAvgPool(2, 2, 2, target_output_scale=target), (2, 16), {'n_axis': -1}),
+    'batch_norm': (
+        lambda target: HomBatchNorm((2, 1), target_output_scale=target).set_data(*_batch_norm(2)),
+        (2, 25), {'n_axis': -1}),
     'conv_bn_fused': (
         lambda target: HomConvBnFused(
             2, 2, 3, stride=1, padding=1, image_hw=(5, 5), target_output_scale=target,

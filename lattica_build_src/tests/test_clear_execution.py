@@ -22,6 +22,7 @@ from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
+from lattica_build.operators.ml.h_batch_norm import HomBatchNorm
 from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
 from lattica_build.operators.polynomials.h_poly_indicator import HomHermiteIndicator
@@ -304,6 +305,32 @@ def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding):
     assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected + bias[:, None, None])
 
 
+def _batch_norm_2d(channels):
+    """torch's BatchNorm2d in eval mode, with random statistics, scale and shift."""
+    bn = torch.nn.BatchNorm2d(channels).double().eval()
+    with torch.no_grad():
+        for tensor, (low, high) in ((bn.running_mean, (-1, 1)), (bn.running_var, (0.5, 2)),
+                                    (bn.weight, (0.5, 2)), (bn.bias, (-1, 1))):
+            tensor.uniform_(low, high)
+    return bn
+
+
+def test_batch_norm_clear_matches_torch():
+    """HomBatchNorm with dims (C, 1), on images packed as [C, H * W], is torch's BatchNorm2d."""
+    torch.manual_seed(0)
+    channels, hw = 3, (4, 4)
+    bn = _batch_norm_2d(channels)
+    x = torch.randn(channels, *hw, dtype=torch.float64)
+
+    op = HomBatchNorm((channels, 1)).set_data(
+        bn.running_mean, bn.running_var, bn.weight.detach(), bn.bias.detach(), bn.eps)
+    out = op.forward_clear(x.reshape(channels, -1))
+
+    with torch.no_grad():
+        expected = bn(x[None])[0]
+    assert torch.allclose(out, expected.reshape(channels, -1))
+
+
 @pytest.mark.parametrize("delta", [1.0, 0.25])
 def test_mux_conv_bn_fused_clear_matches_torch(delta):
     """HomMuxConvBnFused folds the batch norm in set_data: in the clear it is torch's
@@ -313,11 +340,7 @@ def test_mux_conv_bn_fused_clear_matches_torch(delta):
     torch.manual_seed(0)
     c_in, c_out, hw = 4, 8, (4, 4)
     conv = torch.nn.Conv2d(c_in, c_out, 3, stride=2, padding=1, bias=False).double()
-    bn = torch.nn.BatchNorm2d(c_out).double().eval()
-    with torch.no_grad():
-        for tensor, (low, high) in ((bn.running_mean, (-1, 1)), (bn.running_var, (0.5, 2)),
-                                    (bn.weight, (0.5, 2)), (bn.bias, (-1, 1))):
-            tensor.uniform_(low, high)
+    bn = _batch_norm_2d(c_out)
     x = torch.randn(c_in, *hw, dtype=torch.float64)
 
     op = HomMuxConvBnFused(tuple(conv.weight.shape), hw, stride=2, padding=1)
