@@ -158,9 +158,9 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
 
 - `HYBRID`:
   - requires `num_special_primes > 0`,
-  - derives `g_base_bits` from special-prime count: the toolkit splits the ciphertext primes of the whole chain
-    into digits of at most `g_base_bits` bits, filled along the order the pipeline consumes them, and each key
-    switch uses only the special primes its own largest digit needs.
+  - sets the size of the key-switch digits from the special-prime count: the ciphertext primes of the whole chain
+    are split into digits of at most 61 × `num_special_primes` bits, filled along the order the pipeline consumes
+    them, and each key switch uses only the special primes its own largest digit needs.
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
   - The chain may hold more special primes than `num_special_primes`. At a ring dimension with a known 128-bit
