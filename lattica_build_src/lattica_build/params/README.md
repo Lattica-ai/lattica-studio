@@ -33,6 +33,7 @@ Main fields you will tune:
 | `bv_gadget_bits` | Gadget base bits for `BV`. |
 | `err_std` | Encryption noise standard deviation. |
 | `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
+| `security_bits` | Security level in bits, `128` (default) or `192`. At the ring dimensions `MAX_LOG_QP` lists, the chain's special primes and the keys are sized to that level's log QP bound. |
 | `num_init_rows` | Bootstrap-oriented starting-budget cap for the primary input: initialize fewer active rows up front when the input is expected to be bootstrapped later. The rows are counted from the bottom of the chain: a fresh ciphertext holds the last `num_init_rows` rows of `full_q_list_precision`, plus the bootstrap base (and the StC rows with `slim_boot`), so the stages before the bootstrap consume the last rows. `0` keeps only the bootstrap base: nothing before the bootstrap can rescale (e.g. `HomMul(with_modswitch=False)`), and its output scale must be at most twice the bootstrap's message scale. `None` keeps all the pipeline rows. |
 | `real_boot` | Bootstrap real slots: one EvalMod over the real part (complex slots take two). Two or more real ciphertexts are bootstrapped in pairs, as the real and imaginary parts of one complex ciphertext. Default `True`. |
 | `slim_boot` | Bootstrap StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. Default `False`. |
@@ -166,9 +167,9 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
     switch's noise grows with its largest digit over the special primes' product).
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
-  - At a ring dimension with a known 128-bit bound (`MAX_LOG_QP_128`) that holds for the secret key, the chain
-    holds as many special primes as a key of one digit can have within that bound (`ModulusChain`). It then has more
-    than `num_special_primes`, which still sets `g_base_bits`.
+  - At a ring dimension with a known bound for `security_bits` (`MAX_LOG_QP`) that holds for the secret key, the
+    chain holds as many special primes as a key of one digit can have within that bound (`ModulusChain`). It then has
+    more than `num_special_primes`, which still sets `g_base_bits`.
 
 Pick decomposition settings with your backend performance profile in mind.
 
