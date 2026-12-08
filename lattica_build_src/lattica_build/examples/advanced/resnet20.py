@@ -78,9 +78,7 @@ class _ReLU(HomOp):
         return self.abs(x) + self.slope * x   # the add writes into its first operand: the polynomial's output, at the lower level
 
 
-def make_relu(name: str, delta: float) -> HomOp:
-    """The ReLU at a position of the graph (name: "stem" or "L{layer}B{block}r{1|2}"): this model fits every
-    position with the same polynomial."""
+def make_relu(delta: float) -> HomOp:
     return _ReLU(delta)
 
 
@@ -95,48 +93,41 @@ def _conv_bn(conv, bn, layout, delta, *, weight=None):
 
 
 # A bootstrap sits right before each ReLU: the ReLU takes 6 of its 7 levels and the
-# next conv the last one, so every conv runs on the bottom of the chain. The graph takes its ReLUs from relu(name,
-# delta) and its deltas from delta_initial and deltas, so a model with its own fits reuses it. A delta is one number,
-# or a tensor of one per channel, which the convs fold in and the identity shortcuts multiply by slot by slot.
+# next conv the last one, so every conv runs on the bottom of the chain.
 class _MuxStem(HomOp):
-    """bootstrap False: the input holds the levels of the stem's conv and ReLU."""
-
-    def __init__(self, model, relu, delta_initial, bootstrap):
+    def __init__(self, model):
         super().__init__()
         weight = torch.zeros(STEM_LAYOUT[0], STEM_CHANNELS, 3, 3, dtype=torch.float64)
         weight[:, :3] = model.conv1.weight
         self.convBN = _conv_bn(model.conv1, model.bn1, STEM_LAYOUT,
-                              delta_initial, weight=weight)
-        self.bootstrap = Bootstrap() if bootstrap else None
-        self.relu = relu("stem", delta_initial)
+                              DELTA_INITIAL, weight=weight)
+        self.bootstrap = Bootstrap()
+        self.relu = make_relu(DELTA_INITIAL)
 
     def forward(self, x: HomValue) -> HomValue:
         x = self.convBN(x)
-        if self.bootstrap is not None:
-            x = self.bootstrap(x)
+        x = self.bootstrap(x)
         return self.relu(x)
 
 
 class _MuxBlock(HomOp):
-    def __init__(self, model, layer, block, relu, deltas):
+    def __init__(self, model, layer, block):
         super().__init__()
         input_layout = LAYER_IN[layer] if block == 1 else LAYER_OUT[layer]
         output_layout = LAYER_OUT[layer]
-        first_relu_scale, second_relu_scale = deltas[layer - 1][block - 1]
+        first_relu_scale, second_relu_scale = DELTAS[layer - 1][block - 1]
         self.is_transition = model.downsample is not None
         self.convBN1 = _conv_bn(model.conv1, model.bn1, input_layout, first_relu_scale)
         self.bootstrap1 = Bootstrap()
-        self.relu1 = relu(f"L{layer}B{block}r1", first_relu_scale)
+        self.relu1 = make_relu(first_relu_scale)
         self.convBN2 = _conv_bn(model.conv2, model.bn2, output_layout, second_relu_scale)
         if self.is_transition:
             skip_conv, skip_bn = model.downsample
             self.downsample = _conv_bn(skip_conv, skip_bn, input_layout, second_relu_scale)
-        elif torch.is_tensor(second_relu_scale):   # one delta per channel: a slot vector over the map
-            self.skip_delta = MuxLayout(*output_layout).pack_channels(second_relu_scale)
         else:
             self.skip_delta = second_relu_scale
         self.bootstrap2 = Bootstrap()
-        self.relu2 = relu(f"L{layer}B{block}r2", second_relu_scale)
+        self.relu2 = make_relu(second_relu_scale)
 
     def forward(self, x: HomValue) -> HomValue:
         residual = self.convBN1(x)
@@ -155,11 +146,11 @@ class _MuxBlock(HomOp):
 
 
 class _MuxLayer(HomOp):
-    def __init__(self, model, layer, relu, deltas):
+    def __init__(self, model, layer):
         super().__init__()
-        self.block1 = _MuxBlock(model[0], layer, 1, relu, deltas)
-        self.block2 = _MuxBlock(model[1], layer, 2, relu, deltas)
-        self.block3 = _MuxBlock(model[2], layer, 3, relu, deltas)
+        self.block1 = _MuxBlock(model[0], layer, 1)
+        self.block2 = _MuxBlock(model[1], layer, 2)
+        self.block3 = _MuxBlock(model[2], layer, 3)
 
     def forward(self, x: HomValue) -> HomValue:
         x = self.block1(x)
@@ -187,12 +178,12 @@ class _MuxHead(HomOp):
 
 
 class _MuxResnetGraph(HomOp):
-    def __init__(self, model, relu=make_relu, delta_initial=DELTA_INITIAL, deltas=DELTAS, stem_bootstrap=True):
+    def __init__(self, model):
         super().__init__()
-        self.stem = _MuxStem(model, relu, delta_initial, stem_bootstrap)
-        self.layer1 = _MuxLayer(model.layer1, 1, relu, deltas)
-        self.layer2 = _MuxLayer(model.layer2, 2, relu, deltas)
-        self.layer3 = _MuxLayer(model.layer3, 3, relu, deltas)
+        self.stem = _MuxStem(model)
+        self.layer1 = _MuxLayer(model.layer1, 1)
+        self.layer2 = _MuxLayer(model.layer2, 2)
+        self.layer3 = _MuxLayer(model.layer3, 3)
         self.head = _MuxHead(model)
 
     def forward(self, x: HomValue) -> HomValue:

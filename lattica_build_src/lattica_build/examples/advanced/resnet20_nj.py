@@ -1,5 +1,5 @@
-"""ResNet-20 at N = 2**15 with every ReLU inside a bootstrap: resnet20_n15's model and per-channel deltas on the "nj"
-chain. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU in its SlotsToCoefs, so
+"""ResNet-20 at N = 2**15 with every ReLU inside a bootstrap: resnet20's graph with osmr/pytorchcv's weights (94.03% on
+the CIFAR-10 test set) and per-channel deltas, on the "nj" chain. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU in its SlotsToCoefs, so
 the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv and its ReLU run without
 a bootstrap, on the input's levels."""
 import json
@@ -9,7 +9,7 @@ import torch
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.examples.advanced import resnet20_n15
+from lattica_build.examples.advanced import resnet20
 from lattica_build.operators.composite.module_list import ModuleListHomOp
 from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
 from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
@@ -32,11 +32,20 @@ SPECIAL_PRIME_BITS = 57
 # The maps of layers 1, 2 and 3 (32 x 32, 16 x 16 and 8 x 8)
 LAYOUTS = {1: NjLayout(16, 4), 2: NjLayout(32, 2), 3: NjLayout(64, 1)}
 S1_LEVELS = (4, 3)
+# Per ReLU position ("stem", "L{layer}B{block}r{1|2}") and per channel c: the scale delta_c = 1 / (the channel's largest
+# |y| on the 45,000 CIFAR-10 training images that are not held out), which the conv before the ReLU folds in, and the
+# Chebyshev coefficients (T0, T2, ..., T14) of an even degree-14 polynomial p_c(u) for |u|: a least-squares fit on that
+# channel's recorded inputs u = delta_c * y, plus 1e-3 of a uniform weight over [0, 1.3], which keeps p_c bounded a
+# little beyond the largest input. No labels and no training: the fit only follows the inputs the channel sees.
+RELU = json.loads((Path(__file__).parent / "data" / "resnet20_relu_per_channel_deg14.json").read_text())
+DELTA_INITIAL = torch.tensor(RELU["stem"]["delta"], dtype=torch.float64)
+DELTAS = [[[torch.tensor(RELU[f"L{layer}B{block}r{r}"]["delta"], dtype=torch.float64) for r in (1, 2)]
+           for block in (1, 2, 3)] for layer in (1, 2, 3)]
 # Per ReLU position after the first ("L{layer}B{block}r{1|2}") and per channel c: the Chebyshev coefficients (degree 14,
 # on t = s / s_max) of a polynomial A_c(s) ~ max(0, u), where s = D sin(2 pi u / D) / (2 pi) is what EvalMod returns for
-# u = delta_c y (D = 2**log_delta, delta_c resnet20_n15's): the inverse sine and the ReLU in one polynomial.
+# u = delta_c y (D = 2**log_delta, delta_c of DELTAS): the inverse sine and the ReLU in one polynomial.
 # A_c = (o + q_c) / 2, with o an odd degree-13 least-squares fit of the inverse sine u(s) on [-s_max, s_max] and q_c an
-# even degree-14 least-squares fit of |u(s)| on the channel's recorded inputs (those of resnet20_n15's fits), plus 1e-3
+# even degree-14 least-squares fit of |u(s)| on the channel's recorded inputs (those of RELU's fits), plus 1e-3
 # of a uniform weight over [0, s_max]; s_max is the sine of 1.3. No labels and no training.
 FOLDED = json.loads((Path(__file__).parent / "data" / "resnet20_relu_per_channel_deg14_folded.json").read_text())
 # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
@@ -57,7 +66,7 @@ def _block_input_tails(layer, block, model_block, delta_in):
     """The tails, with their data, of the ReLU before a block, whose delta is delta_in: the block's first conv, into
     the units of the block's first ReLU, and its shortcut, a conv where it downsamples, else the identity, into those
     of its second ReLU."""
-    delta1, delta2 = resnet20_n15.DELTAS[layer - 1][block - 1]
+    delta1, delta2 = DELTAS[layer - 1][block - 1]
     tail, data = _conv(model_block.conv1, model_block.bn1, delta1, delta_in)
     if model_block.downsample is None:
         return [tail, {"kind": "scale"}], data + [delta2 / delta_in]
@@ -75,16 +84,16 @@ def _relu_bootstrap(layer, name, tails, data):
 
 class _NjStem(HomOp):
     """The first conv and its ReLU without a bootstrap: on the image's values, the conv with the first delta folded in,
-    the ReLU per value, (u + |u|) / 2 with |u| resnet20_n15's fit for the channel, then the first block's tails."""
+    the ReLU per value, (u + |u|) / 2 with |u| RELU's fit for the channel, then the first block's tails."""
 
     def __init__(self, model, first_block):
         super().__init__()
         layout = LAYOUTS[1]
-        delta = resnet20_n15.DELTA_INITIAL
+        delta = DELTA_INITIAL
         self.conv = HomNjConv(3, layout.channels, 3, layout.phases).set_data(
             *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
-        coefs[:, ::2] = torch.tensor(resnet20_n15.RELU["stem"]["coefs"], dtype=torch.float64) / 2
+        coefs[:, ::2] = torch.tensor(RELU["stem"]["coefs"], dtype=torch.float64) / 2
         coefs[:, 1] += 0.5
         values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1).reshape(2, -1, 15)
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
@@ -103,7 +112,7 @@ class _NjBlock(HomOp):
 
     def __init__(self, layer, block, model_block, next_tails):
         super().__init__()
-        delta1, delta2 = resnet20_n15.DELTAS[layer - 1][block - 1]
+        delta1, delta2 = DELTAS[layer - 1][block - 1]
         conv2, data = _conv(model_block.conv2, model_block.bn2, delta2, delta1)
         self.relu1 = _relu_bootstrap(layer, f"L{layer}B{block}r1", [conv2], data)
         self.relu2 = _relu_bootstrap(layer, f"L{layer}B{block}r2", *next_tails)
@@ -116,7 +125,7 @@ def _head(model):
     """Average pooling and the FC in one HomLinear on the last ReLU's values (S1 order), which are delta_c times
     channel c of the map: logit k sums fc.weight[k, c] / (64 delta_c) times them, plus the FC's bias."""
     layout = LAYOUTS[3]
-    weight = model.fc.weight.detach().double() / ((SUB * layout.phases) ** 2 * resnet20_n15.DELTAS[2][2][1])
+    weight = model.fc.weight.detach().double() / ((SUB * layout.phases) ** 2 * DELTAS[2][2][1])
     matrix = bit_reverse_slices(torch.stack([layout.pack_channels(row) for row in weight]))
     return HomLinear(dims=tuple(matrix.shape)).set_data(matrix, model.fc.bias.detach().double())
 
@@ -130,7 +139,7 @@ class _NjResnetGraph(HomOp):
         self.stem = _NjStem(model, blocks[0][2])
         self.blocks = ModuleListHomOp(
             _NjBlock(layer, block, model_block,
-                     _block_input_tails(*after, resnet20_n15.DELTAS[layer - 1][block - 1][1]) if after else ([], []))
+                     _block_input_tails(*after, DELTAS[layer - 1][block - 1][1]) if after else ([], []))
             for (layer, block, model_block), after in zip(blocks, blocks[1:] + [None]))
         self.head = _head(model)
 
@@ -141,7 +150,15 @@ class _NjResnetGraph(HomOp):
         return self.head(x)
 
 
-class Pipeline(resnet20_n15.Pipeline):
+class Pipeline(resnet20.Pipeline):
+    def _load_model(self):
+        # chenyaofo's cifar10_resnet20 architecture with osmr/pytorchcv's resnet20_cifar10 weights (MIT), keys renamed
+        model = torch.hub.load("chenyaofo/pytorch-cifar-models", "cifar10_resnet20", pretrained=False, verbose=False)
+        model.load_state_dict(torch.load(Path(__file__).parent / "data" / "resnet20_cifar10_pytorchcv.pt",
+                                         map_location="cpu"))
+        model.eval()
+        return model
+
     def build_graph(self):
         return _NjResnetGraph(self._model)
 
