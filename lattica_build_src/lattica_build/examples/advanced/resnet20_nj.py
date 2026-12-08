@@ -26,9 +26,9 @@ PT_SCALE = 2 ** 26
 # bootstrap has 7 levels after EvalMod: a degree-14 ReLU (4), S1 in two levels and the convolutions. The input has the
 # same 7: the first conv, its ReLU (4), S1 in one level and the convolutions.
 Q_LIST_PRECISION = ((52, 26),)
-# 5 special primes of 57 bits: every key within the 128-bit bound at N = 2**15
+# 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
 N_SPECIAL_PRIMES = 5
-SPECIAL_PRIME_BITS = 57
+SPECIAL_PRIME_BITS = 61
 # The maps of layers 1, 2 and 3 (32 x 32, 16 x 16 and 8 x 8)
 LAYOUTS = {1: NjLayout(16, 4), 2: NjLayout(32, 2), 3: NjLayout(64, 1)}
 S1_LEVELS = (4, 3)

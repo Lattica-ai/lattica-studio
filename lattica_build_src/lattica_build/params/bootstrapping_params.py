@@ -120,7 +120,7 @@ BOOT_PRECISIONS = {
                           double_angle_rows=((5, 6), (5,), (6,)), exit_stc_scale=31, sparse_secret_hw=32),
     # For bootstraps with an activation and the next linear layers inside, after EvalMod (HomFusedBootstrap), at 2**12
     # to 2**14 slots and N = 2**15: a chain of 9 words, which keeps every key within the 128-bit bound with 5 special
-    # primes of 57 bits. The activation's coefficients take EvalMod's inverse sine, so the sine's distortion costs no
+    # primes of 61 bits. The activation's coefficients take EvalMod's inverse sine, so the sine's distortion costs no
     # precision, and log_delta is the smallest that keeps the sine invertible on inputs a little above 1 in magnitude: D
     # sin(2 pi m / D) / (2 pi) increases on |m| < D / 4, so D = 2**3 covers |m| < 2, where 2**2 stops at 1. No slot
     # count has an exit scale: EvalMod has one 31-bit prime per level, two to a word, and the fused bootstrap aims

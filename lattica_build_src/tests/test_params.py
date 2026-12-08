@@ -140,15 +140,15 @@ def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
 
 def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     """The "nj" profile's chain at N = 2**15 (bootstraps at 2**12 to 2**14 slots, one pipeline word of two 26-bit
-    primes, 5 special primes of 57 bits): 9 words, 4 StC primes of 26 bits, a base word of a 26-bit prime and q0, every
+    primes, 5 special primes of 61 bits): 9 words, 4 StC primes of 26 bits, a base word of a 26-bit prime and q0, every
     key within MAX_LOG_QP_128. A fresh input holding the StC rows and a fused bootstrap's activation, S1 and tails both
     have 7 levels: the bootstrap's output is on q0 alone, at its target scale. Serialization keeps the profile and the
     special primes."""
     n = 2 ** 15
     params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
-                       special_prime_bits=57, real_boot=False, boot_precision="nj", input_holds_stc_rows=True)
+                       special_prime_bits=61, real_boot=False, boot_precision="nj", input_holds_stc_rows=True)
     params.boot_params = BootstrappingParams.for_slot_counts(False, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n,
-                                                             special_bits=5 * 57, precision="nj")
+                                                             special_bits=5 * 61, precision="nj")
     chain = params.mod_chain = ModulusChain(params)
     rows = chain.section_rows
     bits = {name: [round(math.log2(p)) for row in rows[name] for p in chain.factors_per_row[row]] for name in rows}
@@ -166,7 +166,7 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     assert (out.active_rows, out.active_cols, out.pt_scale) == (rows["boot_base"], [[0, 1]], 2 ** 28)
     back = HomParams.from_dict({**params.to_dict(), "bootstrapping": True})
     assert back.boot_params.q_list_precision == params.boot_params.q_list_precision
-    assert (back.num_special_primes, back.special_prime_bits) == (5, 57)
+    assert (back.num_special_primes, back.special_prime_bits) == (5, 61)
 
 
 def test_unknown_boot_precision_is_refused():
