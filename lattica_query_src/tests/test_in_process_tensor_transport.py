@@ -27,7 +27,7 @@ def test_executor_materializes_only_the_worker_payload(monkeypatch, use_transpor
         preprocess_block=b"preprocess",
         postprocess_block=b"postprocess",
         external_axis=None,
-        as_complex=False,
+        input_is_complex=False,
     )
     context = SimpleNamespace(context=b"context", ring_switch_context=None)
     secret_key = SimpleNamespace(crt_basis=b"crt", coefs_basis=b"coefs")
@@ -59,7 +59,7 @@ def test_executor_materializes_only_the_worker_payload(monkeypatch, use_transpor
             assert plaintext.materialize_outputs
         return b"wire ciphertext"
 
-    def dec(serialized_context, _secret_key, ciphertext, _as_complex):
+    def dec(serialized_context, _secret_key, ciphertext):
         assert isinstance(serialized_context, InProcessTransportedBytes) == use_transport
         if use_transport:
             assert not serialized_context.tensor_store.groups

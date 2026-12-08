@@ -67,16 +67,18 @@ class MuxLayout:
 
     def pack(self, x) -> torch.Tensor:
         """A (C, H, W) map as the slot vector a client encrypts."""
-        x = torch.as_tensor(x, dtype=torch.float64)
+        dtype = torch.complex128 if torch.as_tensor(x).is_complex() else torch.float64
+        x = torch.as_tensor(x, dtype=dtype)
         assert tuple(x.shape) == (self.channels, self.height, self.width), (
             f"pack expects {(self.channels, self.height, self.width)}, got {tuple(x.shape)}")
-        vec = torch.zeros(self.n_slots, dtype=torch.float64)
+        vec = x.new_zeros(self.n_slots)
         vec[self.slot_map()] = x
         return vec
 
     def pack_channels(self, values) -> torch.Tensor:
         """A per-channel vector (C,) at every pixel of its channel, as slots."""
-        values = torch.as_tensor(values, dtype=torch.float64)
+        dtype = torch.complex128 if torch.as_tensor(values).is_complex() else torch.float64
+        values = torch.as_tensor(values, dtype=dtype)
         assert tuple(values.shape) == (self.channels,), (
             f"pack_channels expects {(self.channels,)}, got {tuple(values.shape)}")
         return self.pack(values[:, None, None].expand(self.channels, self.height, self.width))
@@ -157,6 +159,8 @@ class HomMuxConv(HomConvBase):
                                         rows_budget=None, op_scale_up=None)
 
     def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomMuxConv":
+        if weight.is_complex() or (bias is not None and torch.as_tensor(bias).is_complex()):
+            raise ValueError("HomMuxConv weights and bias must be real")
         assert tuple(weight.shape) == self.kernel_shape, (
             f"mux conv weight should be {self.kernel_shape}, got {tuple(weight.shape)}")
         if not self.bias:
