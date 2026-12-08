@@ -13,3 +13,15 @@ class HomConj(HomOp):
 
     def forward_clear(self, input):
         return torch.conj_physical(input)
+
+
+class HomAddConj(HomOp):
+    """Add each slot to its conjugate, yielding twice its real part at the input scale."""
+
+    OP_TYPE = HomOpType.AddConj
+
+    def infer_output_is_complex(self, input) -> bool:
+        return False
+
+    def forward_clear(self, input):
+        return 2 * input.real

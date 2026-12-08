@@ -695,3 +695,27 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     halves = HomSplitRealImag()(conv(packed))
     expected = torch.nn.functional.conv2d(maps, weight, stride=stride, padding=1)
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
+
+
+def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
+    pipeline = HomomorphicPipeline(
+        hom=SequentialHomOp(Bootstrap(), HomCombineRealImag(), Bootstrap(), HomSplitRealImag(), Bootstrap()),
+        input_shape=(2, 32), n_axis=-1)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, num_special_primes=3, n_slots=32)
+    artifact = pipeline.serialize(params)
+    nodes = json.loads(artifact[0])['pipeline_sections']['hom']['child_ops']
+    assert [node['output']['is_complex'] for node in nodes] == [False, True, True, False, False]
+    x = torch.arange(64, dtype=torch.float64).reshape(2, 32) / 64
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), 2 * x)
+
+
+def test_combine_preserves_complex_inputs_in_trace_and_clear_execution():
+    pipeline = HomomorphicPipeline(hom=HomCombineRealImag(), input_shape=(2, 8), input_is_complex=True)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    artifact = pipeline.serialize(params)
+    assert json.loads(artifact[0])['pipeline_sections']['hom']['output']['is_complex']
+    real = torch.arange(16, dtype=torch.float64).reshape(2, 8)
+    x = real + .5j * real.flip(-1)
+    expected = x[0] + 1j * x[1]
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), expected)
