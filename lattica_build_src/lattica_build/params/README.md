@@ -156,7 +156,7 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
   - the chain has no special primes.
 
 - `HYBRID`:
-  - The chain ends with special primes of 61 bits. Their number is not a parameter: the chain holds as many as a
+  - The chain ends with special primes of 61 bits. Their number follows from the chain: it holds as many as a
     key switch with a single digit can use, one per 61 bits of the chain plus one. At a ring dimension with a
     128-bit security bound (`MAX_LOG_QP_128`) it holds no more than a single digit can use within that bound.
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
