@@ -59,15 +59,11 @@ BOOT_PARAMS_PER_N_SLOTS = {
 # The most terms the level-conserving first CtS level sums. A term is one diagonal of the first CtS factor, taken once
 # per rotation of the SubSum trace in a sparse bootstrap.
 LCR_MAX_TERMS = 192
-# The level-conserving first CtS level's keys need special primes of more than this many bits in all.
-LCR_MIN_SPECIAL_BITS = 170
 # The most bits of log QP any key may have for 128-bit security under a secret key of hamming weight 1024, by ring
 # dimension. The cheapest attack is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries the N
 # rotations x^i s of the secret (ePrint 2026/279, 2026/366): in the MATZOV cost model it crosses 128 bits at about 419
 # for 2**14, 838 for 2**15 and 1686 for 2**16, and each bound is below its crossing.
 MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 836, 2 ** 16: 1683}
-# MAX_LOG_QP_128 holds for a secret key of at least this hamming weight, and for a dense one (sk_hw 0).
-MAX_LOG_QP_128_SK_HW = 1024
 SPECIAL_PRIME_BITS = 61
 
 
@@ -92,7 +88,7 @@ class BootstrappingParams:
     
     @classmethod
     def for_slot_counts(cls, real_boot: bool, slim_boot: bool, slot_counts, n: int,
-                        special_bits: int = 0) -> "BootstrappingParams":
+                        hybrid: bool) -> "BootstrappingParams":
         """The chain for bootstraps of these slot counts (each needs a BOOT_PARAMS_PER_N_SLOTS entry): as
         many CtS and StC levels as the deepest split, and CtS primes as wide as the widest need.
         A bootstrap with a shallower split skips the levels it does not use.
@@ -103,7 +99,7 @@ class BootstrappingParams:
         When every bootstrap can run its first CtS DFT level level-conserving, which consumes no prime, the chain gets
         one CtS prime fewer and lcr_first_cts is set. The pipeline has one chain, so one bootstrap that cannot is
         enough to keep the prime. The conditions are:
-        - the special primes have more than LCR_MIN_SPECIAL_BITS bits in all (special_bits, which is 0 under BV);
+        - the decomposition is hybrid (hybrid): the level's keys need special primes, which only such a chain has;
         - the chain has at least two DFT levels, so that one CtS prime remains;
         - every slot count's split has all of the chain's DFT levels: a bootstrap with fewer uses only part of a chain
           row, and the level-conserving level's keys are generated on whole rows;
@@ -114,7 +110,7 @@ class BootstrappingParams:
         dft_levels = max(len(split) for split, _, _ in entries)
         cts_scale = max(bits for _, bits, _ in entries)
         params = cls(real_boot, slim_boot, dft_levels=dft_levels, cts_scale=cts_scale)
-        if special_bits <= LCR_MIN_SPECIAL_BITS or dft_levels == 1:
+        if not hybrid or dft_levels == 1:
             return params
         for n_slots in slot_counts:
             split = params.dft_split(n_slots)

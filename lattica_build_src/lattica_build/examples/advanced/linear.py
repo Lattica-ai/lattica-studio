@@ -30,6 +30,5 @@ class Pipeline(PipelineWrapper):
             n=2 ** 14,
             full_q_list_precision=((61, 35), (55,), (61,)),
             pt_scale=2 ** 30,
-            num_special_primes=1,
             decomposition_type=DecompositionType.HYBRID,
         )

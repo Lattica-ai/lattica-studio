@@ -39,7 +39,6 @@ class HomParams:
     err_std: float = 3.19
     sk_hw: int = 0
     bv_gadget_bits: int = 4
-    num_special_primes: int = 0
     decomposition_type: Union[DecompositionType, str] = DecompositionType.HYBRID
     # With a bootstrap: fresh ciphertexts hold this many pipeline rows, counted from the bottom of the chain (the
     # last pipeline rows), plus the bootstrap base. None: all the pipeline rows.
@@ -70,28 +69,8 @@ class HomParams:
         if not isinstance(self.err_std, Real) or self.err_std < 0:
             raise ValueError(f"err_std must be a non-negative number; got {self.err_std!r}.")
 
-        if not isinstance(self.num_special_primes, int) or self.num_special_primes < 0:
-            raise ValueError(f"num_special_primes must be an int >= 0; got {self.num_special_primes!r}.")
-
-        if self.decomposition_type == DecompositionType.BV and self.num_special_primes > 0:
-            raise ValueError(
-                "num_special_primes must be 0 when using BV decomposition; "
-                f"got {self.num_special_primes}"
-            )
-        
-        if self.decomposition_type == DecompositionType.HYBRID: 
-            if self.num_special_primes == 0:
-                raise ValueError(
-                    "num_special_primes must be greater than 0 when using HYBRID decomposition; "
-                    f"got {self.num_special_primes}"
-                )
-            self.ghs_keyswtich_scale_precision = (61,) * self.num_special_primes
-            self.g_base_bits = 61 * self.num_special_primes
-        else:
-            if not isinstance(self.bv_gadget_bits, int) or self.bv_gadget_bits < 1:
-                raise ValueError(f"bv_gadget_bits must be an int >= 1; got {self.bv_gadget_bits!r}.")
-            self.g_base_bits = self.bv_gadget_bits
-            self.ghs_keyswtich_scale_precision = None
+        if not isinstance(self.bv_gadget_bits, int) or self.bv_gadget_bits < 1:
+            raise ValueError(f"bv_gadget_bits must be an int >= 1; got {self.bv_gadget_bits!r}.")
 
         if not isinstance(self.sk_hw, int) or self.sk_hw < 0:
             raise ValueError(f"sk_hw must be an int >= 0; got {self.sk_hw!r}.")
@@ -127,8 +106,7 @@ class HomParams:
             "n": self.n,
             "err_std": self.err_std,
             "sk_hw": self.sk_hw,
-            "g_base_bits": self.g_base_bits,
-            "ghs_keyswtich_scale_precision": self.ghs_keyswtich_scale_precision or (),
+            "bv_gadget_bits": self.bv_gadget_bits,
             "decomposition_type": self.decomposition_type,
             "ring_switch_params": (
                 self.ring_switch_params.to_dict()
@@ -157,13 +135,6 @@ class HomParams:
         boot_cts_scale = d.pop("boot_cts_scale", None)
         boot_lcr_first_cts = d.pop("boot_lcr_first_cts", False)
         consumption_order = d.pop("consumption_order", None)
-
-        if "g_base_bits" in d:
-            if d["decomposition_type"]==DecompositionType.BV:
-                d["bv_gadget_bits"] = d.pop("g_base_bits")
-            else:
-                d["num_special_primes"] = d.pop("g_base_bits") // 61
-        d.pop("ghs_keyswtich_scale_precision", None)
 
         params = cls(**d)
         if bootstrapping:

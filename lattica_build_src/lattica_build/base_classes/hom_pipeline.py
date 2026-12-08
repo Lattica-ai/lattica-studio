@@ -335,7 +335,7 @@ class HomomorphicPipeline:
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
                 hom_params.real_boot, hom_params.slim_boot, self._bootstrap_slot_counts(hom_params), n=hom_params.n,
-                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()))
+                hybrid=hom_params.decomposition_type == DecompositionType.HYBRID)
         hom_params.mod_chain = ModulusChain(hom_params)
 
         tensors = {}

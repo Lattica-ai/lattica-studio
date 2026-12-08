@@ -29,7 +29,6 @@ Main fields you will tune:
 | `full_q_list_precision` | Level-budget blueprint (rows/cols structure). |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
-| `num_special_primes` | Required for `HYBRID`; must be `0` for `BV`. |
 | `bv_gadget_bits` | Gadget base bits for `BV`. |
 | `err_std` | Encryption noise standard deviation. |
 | `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
@@ -153,20 +152,15 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
 `decomposition_type` chooses key-switch decomposition mode:
 
 - `BV`:
-  - `num_special_primes` must be `0`,
-  - uses `bv_gadget_bits`.
+  - uses `bv_gadget_bits`,
+  - the chain has no special primes.
 
 - `HYBRID`:
-  - requires `num_special_primes > 0`,
-  - sets the size of the key-switch digits from the special-prime count: the ciphertext primes of the whole chain
-    are split into digits of at most 61 × `num_special_primes` bits, filled along the order the pipeline consumes
-    them, and each key switch uses only the special primes its own largest digit needs.
+  - The chain ends with special primes of 61 bits. Their number is not a parameter: the chain holds as many as a
+    key switch with a single digit can use, one per 61 bits of the chain plus one. At a ring dimension with a
+    128-bit security bound (`MAX_LOG_QP_128`) it holds no more than a single digit can use within that bound.
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
-  - The chain may hold more special primes than `num_special_primes`. At a ring dimension with a known 128-bit
-    security bound (`MAX_LOG_QP_128`), with a secret key that is dense or has a hamming weight of at least
-    `MAX_LOG_QP_128_SK_HW`, it holds as many as a key switch with a single digit can use within that bound. The
-    digits are still at most 61 × `num_special_primes` bits each.
 
 Pick decomposition settings with your backend performance profile in mind.
 
