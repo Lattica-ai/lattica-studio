@@ -61,11 +61,13 @@ BOOT_PARAMS_PER_N_SLOTS = {
 LCR_MAX_TERMS = 192
 # The level-conserving first CtS level's keys need special primes of more than this many bits in all.
 LCR_MIN_SPECIAL_BITS = 170
-# The most bits of log QP any key may have for 128-bit security, by ring dimension: the lattice estimator's limits for
-# a secret key of hamming weight 192, where the cheapest attack is the sparse-secret hybrid.
-MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 809, 2 ** 16: 1638}
-# MAX_LOG_QP_128 is applied only to a secret key of at least this hamming weight, or a dense one (sk_hw 0). Their
-# limits are higher than these, while at weight 192 itself some hybrid attacks cost less than the estimator reports.
+# The most bits of log QP any key may have for 128-bit security under a secret key of hamming weight 1024, by ring
+# dimension. For 2**16 the cheapest attack is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries
+# the N rotations x^i s of the secret (ePrint 2026/279, 2026/366): in the MATZOV cost model it crosses 128 bits at
+# 1686, and the bound is 3 bits below that. 2**14 and 2**15 have the lattice estimator's limits for hamming weight
+# 192, which are below their hamming-weight-1024 limits.
+MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 809, 2 ** 16: 1683}
+# MAX_LOG_QP_128 holds for a secret key of at least this hamming weight, and for a dense one (sk_hw 0).
 MAX_LOG_QP_128_SK_HW = 1024
 SPECIAL_PRIME_BITS = 61
 

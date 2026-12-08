@@ -94,8 +94,8 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
 
 
 @pytest.mark.parametrize("n, bootstrap, q_list, num_special_primes, sk_hw, expected", [
-    (2 ** 16, True, ((60, 30),) * 5, 9, 0, 13),     # one digit takes up to (1638 + 61) // 122 = 13 special primes
-    (2 ** 16, True, ((60, 30),) * 5, 14, 0, 14),    # never fewer than num_special_primes
+    (2 ** 16, True, ((60, 30),) * 5, 9, 0, 14),     # one digit takes up to (1683 + 61) // 122 = 14 special primes
+    (2 ** 16, True, ((60, 30),) * 5, 15, 0, 15),    # never fewer than num_special_primes
     (2 ** 15, False, ((60,),) * 5, 3, 0, 5),        # 300 bits of q: 300 // 61 + 1 = 5 special primes hold them in one digit
     (2 ** 15, False, ((60,),) * 5, 3, 1024, 5),     # a sparse secret the bound holds for
     (2 ** 15, False, ((60,),) * 5, 3, 64, 3),       # a secret sparser than the bound holds for
