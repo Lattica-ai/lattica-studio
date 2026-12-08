@@ -5,7 +5,8 @@ from numbers import Real
 from dataclasses import dataclass
 from typing import Any, Sequence, Tuple, Union
 
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS, DIGIT_HEADROOM_BITS, BootstrappingParams
+from lattica_build.params.bootstrapping_params import (BOOT_PRECISIONS, DIGIT_HEADROOM_BITS, MAX_LOG_QP,
+                                                       BootstrappingParams)
 
 QListNorm = Tuple[Tuple[int, ...], ...]
 QListInput = Sequence[Sequence[int]]
@@ -38,6 +39,8 @@ class HomParams:
     pt_scale: int
     err_std: float = 3.19
     sk_hw: int = 0
+    # The security level in bits: the chain's special primes and the keys are sized to that level's MAX_LOG_QP bound.
+    security_bits: int = 128
     bv_gadget_bits: int = 4
     num_special_primes: int = 0
     # HYBRID: the special primes' size in bits
@@ -106,6 +109,8 @@ class HomParams:
 
         if not isinstance(self.sk_hw, int) or self.sk_hw < 0:
             raise ValueError(f"sk_hw must be an int >= 0; got {self.sk_hw!r}.")
+        if self.security_bits not in MAX_LOG_QP:
+            raise ValueError(f"security_bits must be one of {sorted(MAX_LOG_QP)}; got {self.security_bits!r}.")
 
         if isinstance(self.decomposition_type, DecompositionType):
             pass  # already valid
@@ -140,6 +145,7 @@ class HomParams:
             "n": self.n,
             "err_std": self.err_std,
             "sk_hw": self.sk_hw,
+            "security_bits": self.security_bits,
             "g_base_bits": self.g_base_bits,
             "ghs_keyswtich_scale_precision": self.ghs_keyswtich_scale_precision or (),
             "decomposition_type": self.decomposition_type,
