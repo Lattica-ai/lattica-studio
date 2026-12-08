@@ -148,17 +148,19 @@ Every op that scales up a constant also takes `target_output_scale`: the `pt_sca
 The op then picks the constant's scale-up itself, `target_output_scale` × dropped primes ÷ input `pt_scale`,
 and consumes the same levels as without it.
 
-It is taken by `HomConstMul`, `HomMatMul`, `HomLinear`, `HomConv`, `HomAvgPool`, `HomConvBnFused`, `HomMuxConv`,
-`HomMuxConvBnFused`, `HomPolyEvalBase`, `HomPolyEval`, `HomPolyIndicator`, `HomHermiteIndicator`,
-`HomPolyThreshold`, `HomSign`, `HomCompare`, `HomExpand` and `HomRunningSum`. `Bootstrap` and `HomRingSwitch`
-take it too: their output is refreshed at that scale.
+It is taken by `HomConstMul`, `HomMatMul`, `HomLinear`, `HomConv`, `HomAvgPool`, `HomBatchNorm`, `HomConvBnFused`,
+`HomMuxConv`, `HomMuxConvBnFused`, `HomPolyEvalBase`, `HomPolyEval`, `HomPolyIndicator`, `HomHermiteIndicator`,
+`HomPolyThreshold`, `HomSign`, `HomCompare`, `HomReLU`, `HomMin`, `HomMax`, `HomExpand` and `HomRunningSum`.
+`Bootstrap` and `HomRingSwitch` take it too: their output is refreshed at that scale.
 
 The build raises `ValueError` when:
 - an op gets both `target_output_scale` and a scale-up (`pt_scale`, or `mul_scale` on `HomLinear`),
 - the op multiplies by no constant: a polynomial of degree 0, a `HomRunningSum` along another axis than the slot
-  axis, a `HomExpand` or `HomRunningSum` with no stage.
-
-As with `pt_scale`, a target too far below the input's scale leaves the constant too little precision.
+  axis, a `HomExpand` or `HomRunningSum` with no stage,
+- the target leaves the constant a scale below 2^20 (`MIN_CONSTANT_SCALE`), where it would lose precision. That
+  scale is `target_output_scale` × dropped primes ÷ input `pt_scale` with a mod switch, and `target_output_scale` ÷
+  input `pt_scale` without one, so without a mod switch the target has to be well above the input's `pt_scale`.
+  For `HomExpand` and `HomRunningSum` it is the scale of a level, which its masks share.
 
 ### `with_modswitch=True` and net scale preservation
 

@@ -11,6 +11,8 @@ from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.comparison.h_compare import HomCompare
+from lattica_build.operators.comparison.h_max import HomMax
+from lattica_build.operators.comparison.h_min import HomMin
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
@@ -24,6 +26,7 @@ from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
 from lattica_build.operators.polynomials.h_poly_indicator import HomHermiteIndicator, HomPolyIndicator
 from lattica_build.operators.polynomials.h_poly_threshold import HomPolyThreshold
+from lattica_build.operators.polynomials.h_relu import HomReLU
 from lattica_build.operators.polynomials.h_sign import HomSign
 from lattica_build.operators.slots.h_expand import HomExpand
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
@@ -155,16 +158,16 @@ def _traced_hom_input_and_output(hom: HomOp, input_shape, n_axis=None, **params)
     return section["input_values"][0], section["output" if section["op"] is not None else "body_output"]
 
 
-class _CompareWithHalf(HomOp):
-    """x compared with x / 2: HomCompare takes two inputs."""
+class _WithHalf(HomOp):
+    """`op`, which takes two inputs, on x and x / 2."""
 
-    def __init__(self, target_output_scale):
+    def __init__(self, op):
         super().__init__()
         self.half = HomConstMul((1,)).set_data(torch.tensor([0.5]))
-        self.compare = HomCompare(target_output_scale=target_output_scale)
+        self.op = op
 
     def forward(self, x):
-        return self.compare(x, self.half(x))
+        return self.op(x, self.half(x))
 
 
 def _batch_norm(channels):
@@ -180,7 +183,7 @@ OPS_WITH_TARGET_OUTPUT_SCALE = {
         lambda target: HomMatMul((4, 32), target_output_scale=target).set_data(torch.rand(4, 32)), (32,), {}),
     'mat_mul-no_modswitch': (
         lambda target: HomMatMul((4, 32), with_modswitch=False, target_output_scale=target).set_data(
-            torch.rand(4, 32)), (32,), {}),
+            torch.rand(4, 32)), (32,), {'pt_scale': 2 ** 10}),   # the matrix's scale is the target over the input's
     'linear': (
         lambda target: HomLinear((4, 32), target_output_scale=target).set_data(torch.rand(4, 32), torch.rand(4)),
         (32,), {}),
@@ -211,7 +214,16 @@ OPS_WITH_TARGET_OUTPUT_SCALE = {
         lambda target: HomPolyThreshold(degree=3, margin=[-0.1, 0.1], variant='minimax', target_output_scale=target),
         (32,), {}),
     'sign': (lambda target: HomSign(target_output_scale=target), (32,), {'full_q_list_precision': ((60,),) * 20}),
-    'compare': (lambda target: _CompareWithHalf(target), (32,), {'full_q_list_precision': ((60,),) * 24}),
+    'compare': (
+        lambda target: _WithHalf(HomCompare(target_output_scale=target)), (32,),
+        {'full_q_list_precision': ((60,),) * 24}),
+    'relu': (lambda target: HomReLU(target_output_scale=target), (32,), {'full_q_list_precision': ((60,),) * 24}),
+    'min': (
+        lambda target: _WithHalf(HomMin(target_output_scale=target)), (32,),
+        {'full_q_list_precision': ((60,),) * 24}),
+    'max': (
+        lambda target: _WithHalf(HomMax(target_output_scale=target)), (32,),
+        {'full_q_list_precision': ((60,),) * 24}),
     'expand': (lambda target: HomExpand(target_output_scale=target), (8,), {'n_slots': 8}),
     'running_sum': (lambda target: HomRunningSum(k=8, target_output_scale=target), (32,), {}),
     'ring_switch': (
@@ -231,6 +243,47 @@ def test_target_output_scale_is_the_traced_scale_at_the_same_level(name):
     assert Decimal(targeted["pt_scale"]) == TARGET_OUTPUT_SCALE
     assert TARGET_OUTPUT_SCALE not in (Decimal(traced_input["pt_scale"]), Decimal(default["pt_scale"]))
     assert (targeted["active_rows"], targeted["active_cols"]) == (default["active_rows"], default["active_cols"])
+
+
+class _ReLUOfCustomAfterItsFirstOccurrence(HomOp):
+    """relu(z) of the additional input z, whose first occurrence is in a sum two levels below the input x."""
+
+    def __init__(self, target_output_scale):
+        super().__init__()
+        self.drop_1, self.drop_2 = (HomConstMul((32,)).set_data(torch.rand(32)) for _ in range(2))
+        self.relu = HomReLU(target_output_scale=target_output_scale)
+
+    def forward(self, x, z):
+        z_first = self.drop_2(self.drop_1(x)) + z
+        return self.relu(z) + z_first
+
+
+def test_relu_target_output_scale_on_a_custom_input_that_already_occurred():
+    """z is at the level of its first occurrence, and the ReLU's output is at the target from there. The final sum
+    is at the scale of the ReLU's output, its lower operand."""
+    params = HomParams(n=2 ** 9, full_q_list_precision=((60,),) * 26, pt_scale=2 ** 30, num_special_primes=1,
+                       n_slots=32)
+    pipeline = HomomorphicPipeline(hom=_ReLUOfCustomAfterItsFirstOccurrence(TARGET_OUTPUT_SCALE),
+                                   input_shape={'x': (32,), 'z': (32,)}, custom_n_slots={'z': 32})
+    section = json.loads(pipeline.serialize(params)[0])['pipeline_sections'][PipeSec.HOM]
+    assert Decimal(section['body_output']['pt_scale']) == TARGET_OUTPUT_SCALE
+
+
+@pytest.mark.parametrize('with_modswitch, target, input_scale, constant_bits', [
+    (False, 2 ** 35, 2 ** 30, '5.0'),   # the target over the input's scale
+    (True, 2 ** 5, 2 ** 50, '15.0'),    # times the dropped 60-bit prime
+], ids=['without_modswitch', 'with_modswitch'])
+def test_target_output_scale_rejects_a_constant_scale_below_the_minimum(with_modswitch, target, input_scale,
+                                                                        constant_bits):
+    const_mul = HomConstMul((32,), with_modswitch=with_modswitch, target_output_scale=target).set_data(torch.rand(32))
+    with pytest.raises(ValueError, match=rf"constant at a scale of 2\^{constant_bits}, below the minimum 2\^20"):
+        _traced_hom_input_and_output(const_mul, (32,), pt_scale=input_scale)
+
+
+def test_target_output_scale_above_the_float_precision_is_traced_exactly():
+    target = 2 ** 65 + 12345
+    const_mul = HomConstMul((32,), target_output_scale=target).set_data(torch.rand(32))
+    assert Decimal(_traced_hom_input_and_output(const_mul, (32,))[1]["pt_scale"]) == target
 
 
 def test_target_output_scale_rejects_a_scale_up_of_the_constant():

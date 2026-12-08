@@ -1,6 +1,7 @@
 """See `base_classes/README.md` for usage details."""
 
 import copy
+from decimal import Decimal
 from typing import Any
 import numpy as np
 import torch
@@ -34,6 +35,21 @@ class Tracer:
     @classmethod
     def current_or_none(cls):
         return _current_tracer.get()
+
+    @classmethod
+    def current_with_levels_and_scales(cls):
+        """Return the current tracer when it traces levels and scales, and None otherwise: outside a trace, in a
+        shapes_only trace and in client_mode."""
+        tracer = _current_tracer.get()
+        if tracer is None or tracer.shapes_only or tracer.client_mode:
+            return None
+        return tracer
+
+    def recorded_state(self, value):
+        """Return `value` in the state its first occurrence established, when it is a custom input that already
+        occurred, and `value` itself otherwise."""
+        source_input = self.custom_input_values.get(value.custom_input_ref) if value.is_custom else None
+        return value if source_input is None else source_input.make_copy(id=value.id)
 
     def __enter__(self):
         self._token = _current_tracer.set(self)
@@ -69,11 +85,11 @@ class Tracer:
             if not input.is_custom:
                 continue
 
-            source_input = self.custom_input_values.get(input.custom_input_ref)
-            if source_input is not None:
+            recorded_input = self.recorded_state(input)
+            if recorded_input is not input:
                 # Reuse the state established by the custom input's first occurrence,
                 # while preserving this occurrence's ID in the serialized graph.
-                inputs[i] = source_input.make_copy(id=input.id)
+                inputs[i] = recorded_input
                 continue
 
             if len(inputs) > 1:
@@ -205,6 +221,9 @@ def _to_json_serializable(v: Any) -> Any:
         return v.item()
     if isinstance(v, torch.Tensor):
         return v.tolist()
+    if isinstance(v, Decimal):
+        # a scale, with all its digits
+        return str(v)
     if isinstance(v, dict):
         return {k: _to_json_serializable(val) for k, val in v.items()}
     if isinstance(v, (list, tuple)):

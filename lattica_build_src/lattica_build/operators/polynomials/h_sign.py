@@ -3,10 +3,12 @@
 from typing import Sequence
 
 from lattica_build.base_classes.hom_op import HomOp
+from lattica_build.base_classes.hom_op_tracer import Tracer
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.composite.module_list import ModuleListHomOp
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
 from lattica_build.operators.polynomials.remez_utils import sign_minimax
+from lattica_build.params.level_and_scale_tracing import infer_factor_scale_for_product
 
 
 class HomSign(HomOp):
@@ -59,6 +61,25 @@ class HomSign(HomOp):
                 target_output_scale=target_output_scale if i == len(coefs) - 1 else None,
             )
             for i, coef in enumerate(coefs)
+        )
+
+    def set_output_scale_for_product(self, x: HomValue, other: HomValue, target_output_scale: int) -> None:
+        """Set the plaintext scale of the output for `x` so that its product with `other`, after the product's mod
+        switch, is at target_output_scale. Do nothing when no levels and scales are traced."""
+        tracer = Tracer.current_with_levels_and_scales()
+        if tracer is None:
+            return
+        hom_params = tracer.hom_params
+        x, other = tracer.recorded_state(x), tracer.recorded_state(other)
+        # the output's level for x: a stage's levels do not depend on its target_output_scale.
+        # These drops are not traced, so they are taken out of the chain's drop_order.
+        traced_drops = len(hom_params.mod_chain.drop_order)
+        for h_poly in self.h_poly_ops:
+            x = h_poly.infer_output_shape(x, internal_n=hom_params.internal_n)
+            x = h_poly.infer_output_level_and_scale(x, hom_params=hom_params)
+        del hom_params.mod_chain.drop_order[traced_drops:]
+        self.h_poly_ops[-1].target_output_scale = infer_factor_scale_for_product(
+            hom_params, x, other, target_output_scale
         )
 
     def forward(self, x: HomValue) -> HomValue:
