@@ -73,6 +73,11 @@ class HomOp:
             raise ValueError(f"{type(self).__name__} requires data before clear execution")
         return data
 
+    def _clear_constant(self, input: Tensor) -> Tensor:
+        data = self._require_clear_data()
+        dtype = data.dtype if data.is_complex() else input.dtype
+        return data.to(device=input.device, dtype=dtype)
+
     def is_leaf_op(self) -> bool:
         return self.OP_TYPE is not None
 
@@ -104,6 +109,15 @@ class HomOp:
             raise RuntimeError("infer_output_shape should only be called directly on leaf ops")
         return inputs[0]
 
+    def infer_output_is_complex(self, *inputs):
+        """Real inputs and constants guarantee real output; otherwise keep both components."""
+        if any(value.is_complex for value in inputs):
+            return True
+        if self.data is None:
+            return False
+        tensors = self.data if isinstance(self.data, tuple) else (self.data,)
+        return any(tensor.is_complex() for tensor in tensors)
+
     def infer_output_level_and_scale(self, *inputs, hom_params=None):
         """The output's levels and scale. The tracer passes the output of infer_output_shape in place of the first
         input (it carries that input's levels and scale), then the op's other inputs."""
@@ -122,7 +136,11 @@ class HomOp:
         # complex data keeps its imaginary parts
         def convert(item):
             if not torch.is_tensor(item):
+                original = item
                 item = torch.tensor(item)
+                if item.is_complex() and item.dtype != torch.complex128:
+                    # Preserve the original precision when the inferred dtype is narrower.
+                    item = torch.tensor(original, dtype=torch.complex128)
             dtype = torch.complex128 if item.is_complex() else torch.float64
             return item.detach().to(dtype=dtype).contiguous()
         converted_data = tuple(convert(item) for item in data)

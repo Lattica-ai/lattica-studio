@@ -92,7 +92,8 @@ class Tracer:
 
         if self.on_leaf_op is not None:
             self.on_leaf_op(op, inputs)
-        inferred_output = op.infer_output_shape(*inputs, internal_n=self.hom_params.internal_n)
+        inferred_output = op.infer_output_shape(*inputs, internal_n=self.hom_params.internal_n).make_copy(
+            is_complex=op.infer_output_is_complex(*inputs))
         if not self.client_mode and not self.shapes_only:
             inferred_output = op.infer_output_level_and_scale(inferred_output, *inputs[1:], hom_params=self.hom_params)
 
@@ -169,6 +170,7 @@ class Tracer:
             "active_cols": hom_val.active_cols if hom_val.active_cols is not None else None,
             "pt_scale": f"{hom_val.pt_scale:.10f}",
             "n_slots": hom_val.n_slots,
+            "is_complex": hom_val.is_complex,
         }
 
     @staticmethod

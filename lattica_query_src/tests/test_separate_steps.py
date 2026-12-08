@@ -40,14 +40,14 @@ def _fake_key_artifacts(monkeypatch, module):
 def fake_query_core(monkeypatch):
     """fhe_core for queries: encryption serializes the plaintext into the ciphertext, decryption reads it back."""
     model = SimpleNamespace(
-        preprocess_block=b"preprocess", postprocess_block=b"postprocess", external_axis=None, as_complex=False,
+        preprocess_block=b"preprocess", postprocess_block=b"postprocess", external_axis=None, input_is_complex=False,
     )
     monkeypatch.setattr(executor_module, "_USE_IN_PROCESS_TENSOR_TRANSPORT", False)
     monkeypatch.setattr(executor_module.ClientModel, "from_bytes", staticmethod(lambda _: model))
     _fake_key_artifacts(monkeypatch, executor_module)
     monkeypatch.setattr(executor_module.fhe_core, "apply_client_block", lambda _block, _context, pt: pt)
     monkeypatch.setattr(executor_module.fhe_core, "enc", lambda _context, _sk, pt, *_args: b"ct:" + pt)
-    monkeypatch.setattr(executor_module.fhe_core, "dec", lambda _context, _sk, ct, _as_complex: ct[len(b"ct:"):])
+    monkeypatch.setattr(executor_module.fhe_core, "dec", lambda _context, _sk, ct: ct[len(b"ct:"):])
 
 
 class FakeQueryWorker:

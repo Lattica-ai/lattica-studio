@@ -22,7 +22,7 @@ def test_chain_serves_the_slot_counts_the_pipeline_bootstraps():
     pipeline = HomomorphicPipeline(hom=SequentialHomOp(HomSumSlots(nb_cols=32), Bootstrap()), input_shape=(2 ** 15,))
     params = HomParams(n=2 ** 16, full_q_list_precision=((60,),) * 4, pt_scale=2 ** 40, num_special_primes=7)
     pipeline.serialize(params)
-    expected = BootstrappingParams.for_slot_counts(params.real_boot, params.slim_boot, {32}, n=params.n)
+    expected = BootstrappingParams.for_slot_counts(params.slim_boot, {32}, n=params.n)
     loaded = HomParams.from_dict(params.to_dict())
     assert (loaded.boot_params.dft_levels, loaded.boot_params.cts_scale) == (expected.dft_levels, expected.cts_scale)
 
@@ -80,8 +80,8 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     CtS level's keys, every slot count's split has the chain's number of DFT levels, and every slot count's first CtS
     level has at most LCR_MAX_TERMS terms (its diagonals times the SubSum trace's rotations). to_dict carries the
     choice."""
-    plain = BootstrappingParams.for_slot_counts(True, False, slot_counts, n=n)
-    boot = BootstrappingParams.for_slot_counts(True, False, slot_counts, n=n, special_bits=special_bits)
+    plain = BootstrappingParams.for_slot_counts(False, slot_counts, n=n)
+    boot = BootstrappingParams.for_slot_counts(False, slot_counts, n=n, special_bits=special_bits)
     assert boot.lcr_first_cts == lcr and not plain.lcr_first_cts
     assert len(boot.cts_q_list_precision) == len(plain.cts_q_list_precision) - int(lcr)
     params = HomParams(n=n, full_q_list_precision=((30,),) + ((60, 30),) * 3, pt_scale=2 ** 30, num_special_primes=3,
@@ -101,7 +101,7 @@ def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_b
     CtS, EvalMod and StC rescale within their own rows, then the pipeline's ops within any. SLIM's input holds the
     pipeline's rows, the StC's and q0, and the pipeline's ops, then the StC, consume theirs before ModRaise. Each
     drop is of the first active row, and each phase consumes exactly its sections' rows."""
-    boot = BootstrappingParams.for_slot_counts(True, slim_boot, {2 ** 15}, n=2 ** 16)
+    boot = BootstrappingParams.for_slot_counts(slim_boot, {2 ** 15}, n=2 ** 16)
     params = HomParams.from_dict({**HomParams(n=2 ** 16, full_q_list_precision=q_list, pt_scale=2 ** 30,
                                               num_special_primes=7, slim_boot=slim_boot, n_slots=2 ** 15).to_dict(),
                                   'bootstrapping': True, 'boot_dft_levels': boot.dft_levels,

@@ -44,8 +44,7 @@ class HomParams:
     # With a bootstrap: fresh ciphertexts hold this many pipeline rows, counted from the bottom of the chain (the
     # last pipeline rows), plus the bootstrap base. None: all the pipeline rows.
     num_init_rows: int | None = None
-    # Bootstrapping: real slots (one EvalMod) or complex; StC first (slim) or last.
-    real_boot: bool = True
+    # Bootstrapping: StC first (slim) or last. Slot types come from the pipeline trace.
     slim_boot: bool = False
     n_slots: int | None = None
 
@@ -117,9 +116,8 @@ class HomParams:
                                                and 0 <= self.num_init_rows <= len(self.full_q_list_precision))):
             raise ValueError(f"num_init_rows must be None or an int from 0 to the {len(self.full_q_list_precision)} "
                              f"pipeline rows; got {self.num_init_rows!r}.")
-        for name in ("real_boot", "slim_boot"):
-            if not isinstance(getattr(self, name), bool):
-                raise ValueError(f"{name} must be a bool; got {getattr(self, name)!r}.")
+        if not isinstance(self.slim_boot, bool):
+            raise ValueError(f"slim_boot must be a bool; got {self.slim_boot!r}.")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -137,7 +135,6 @@ class HomParams:
             "pt_scale": self.pt_scale,
             "bootstrapping": self.bootstrapping,
             "num_init_rows": self.num_init_rows,
-            "real_boot": self.real_boot,
             "slim_boot": self.slim_boot,
             "n_slots": self.n_slots,
             "consumption_order": self.consumption_order,
@@ -168,7 +165,7 @@ class HomParams:
         params = cls(**d)
         if bootstrapping:
             params.boot_params = BootstrappingParams(
-                params.real_boot, params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
+                params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
                 lcr_first_cts=boot_lcr_first_cts)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
