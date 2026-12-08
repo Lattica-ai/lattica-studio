@@ -8,6 +8,8 @@ from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
 
+from lattica_build.params.bootstrapping_params import MAX_LOG_QP_128, SPECIAL_PRIME_BITS
+from lattica_build.params.params import DecompositionType
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
 
@@ -23,8 +25,20 @@ class ModulusChain():
         boot_params = hom_params.boot_params
         before, after = ([], []) if boot_params is None else boot_params.chain_sections()
         self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
+        num_special_primes = 0
+        if hom_params.decomposition_type == DecompositionType.HYBRID:
+            # With a hybrid decomposition the chain holds the most special primes a key of one digit can have. The
+            # whole chain in one digit needs no more than one special prime per 61 bits of it, plus one. At a ring
+            # dimension with a 128-bit bound the key must also stay within the bound: s special primes hold a digit of
+            # up to 61 s bits, and only a digit of more than 61 (s - 1) bits needs all s, so
+            # 61 (s - 1) + 61 s <= max_log_qp.
+            q_bits = sum(row[0] for _, q_list in self.mod_chain_sections for row in q_list)
+            num_special_primes = q_bits // SPECIAL_PRIME_BITS + 1
+            if hom_params.n in MAX_LOG_QP_128:
+                num_special_primes = min(num_special_primes, (MAX_LOG_QP_128[hom_params.n] + SPECIAL_PRIME_BITS)
+                                         // (2 * SPECIAL_PRIME_BITS))
         self.mod_chain_sections.append(
-            ["special_primes", ((61,),) * hom_params.num_special_primes],
+            ["special_primes", ((SPECIAL_PRIME_BITS,),) * num_special_primes],
         )
 
     def post_init(self):
