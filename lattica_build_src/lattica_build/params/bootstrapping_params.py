@@ -63,11 +63,11 @@ BOOT_PARAMS_PER_N_SLOTS = {
 # per rotation of the SubSum trace in a sparse bootstrap.
 LCR_MAX_TERMS = 192
 # The most bits of log QP any key may have for 128-bit security under the secret key (hamming weight 1024), by ring
-# dimension. 2**15: the lattice estimator crosses 128 bits at 866, less 2 bits of margin. 2**16: the cheapest attack
-# is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries the N rotations x^i s of the secret
-# (ePrint 2026/279, 2026/366); in the MATZOV cost model it crosses 128 bits at 1686, less 2 bits of margin. 2**14
-# keeps the hamming-weight-192 limit, which is below the hamming-weight-1024 one.
-MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 864, 2 ** 16: 1683}
+# dimension. 2**15: the lattice estimator crosses 128 bits at 866, less 2 bits of margin. 2**14 and 2**16: the
+# cheapest attack is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries the N rotations x^i s of
+# the secret (ePrint 2026/279, 2026/366); in the MATZOV cost model it crosses 128 bits at 418.7 (2**14) and 1686
+# (2**16), less 2 bits of margin.
+MAX_LOG_QP_128 = {2 ** 14: 416, 2 ** 15: 864, 2 ** 16: 1683}
 # MAX_LOG_QP_128 holds for a secret key of at least this hamming weight, and for a dense one (sk_hw 0).
 MAX_LOG_QP_128_SK_HW = 1024
 # A key switch's noise grows with its largest digit over the special primes' product P: every digit stays this many
