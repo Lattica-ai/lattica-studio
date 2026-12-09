@@ -15,8 +15,8 @@ def unflatten_rows_cols(a: Sequence[int], num_cols_per_row: Sequence[int]) -> Se
         idx += col_len
     return res
 
-# The kernels keep every modulus below 2**62, so the primes of a 62-bit row come from just below their powers of two
-# (good_primes_below.json) rather than just above them (good_primes.json), and the row's modulus stays under it.
+# The kernels keep every modulus below 2**62, so a row holds at most 62 bits, and the primes of a 62-bit row come from
+# just below their powers of two (good_primes_below.json) rather than just above them (good_primes_above.json).
 WORD_LIMIT_BITS = 62
 
 
@@ -33,13 +33,15 @@ def get_primes_from_precisions_list(full_q_list_precision):
         diffs = row[:-1] - row[1:]
         if not (diffs > 0).all():
             raise ValueError("Precision values must be strictly decreasing in each column.")
+        if int(row[0]) > WORD_LIMIT_BITS:
+            raise ValueError(f"A row holds at most {WORD_LIMIT_BITS} bits; got {tuple(row.tolist())}.")
         relative_precisions_needed = diffs.tolist() + [int(row[-1])]
         below = int(row[0]) == WORD_LIMIT_BITS
         precisions += [(int(p), below) for p in relative_precisions_needed]
 
     # Load pools: {"8": [...], "9": [...], ...}, keyed (bits, below); copy the lists so we can pop from them
     pools: dict[tuple[int, bool], list[int]] = {}
-    for name, below in (("good_primes.json", False), ("good_primes_below.json", True)):
+    for name, below in (("good_primes_above.json", False), ("good_primes_below.json", True)):
         with open(f"{os.path.dirname(os.path.abspath(__file__))}/{name}", "r", encoding="utf-8") as f:
             pools.update({(int(k), below): list(v) for k, v in json.load(f).items()})
 
@@ -56,8 +58,8 @@ def get_primes_from_precisions_list(full_q_list_precision):
                         for (bits, below), (need, have) in shortages.items())
         raise RuntimeError(f"Insufficient primes: {msg}")
 
-    # Each pool starts with the prime closest to 2**bits (good_primes.json ascends, good_primes_below.json descends).
-    # Popping keeps the primes unique.
+    # Each pool starts with the prime closest to 2**bits (good_primes_above.json ascends, good_primes_below.json
+    # descends). Popping keeps the primes unique.
     assigned = []
     for p in precisions:
         prime = pools[p].pop(0)
