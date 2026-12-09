@@ -24,7 +24,7 @@ class ModulusChain():
         before, after = ([], []) if boot_params is None else boot_params.chain_sections()
         self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
         self.mod_chain_sections.append(
-            ["special_primes", ((61,),) * hom_params.num_special_primes],
+            ["special_primes", ((hom_params.special_prime_bits,),) * hom_params.num_special_primes],
         )
 
     def post_init(self):

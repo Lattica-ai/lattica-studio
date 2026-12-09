@@ -159,9 +159,12 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
 
 - `HYBRID`:
   - requires `num_special_primes > 0`,
-  - derives `g_base_bits` from special-prime count: the toolkit splits the ciphertext primes of the whole chain
-    into digits of at most `g_base_bits` bits, filled along the order the pipeline consumes them, and each key
-    switch uses only the special primes its own largest digit needs.
+  - takes `special_prime_bits` (default 61), the special primes' size,
+  - derives `g_base_bits`, the special primes' product less `DIGIT_HEADROOM_BITS` (8), but at least the largest
+    prime of `full_q_list_precision` (with one special prime, a digit still holds one prime): the toolkit splits the
+    ciphertext primes of the whole chain into digits of at most `g_base_bits` bits, filled along the order the
+    pipeline consumes them, and each key switch uses only the special primes its own largest digit needs (a key
+    switch's noise grows with its largest digit over the special primes' product).
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
 
@@ -193,8 +196,9 @@ During pipeline serialization:
 
 The bootstrap chain (its CtS and StC levels and CtS prime size) serves exactly the slot counts the pipeline
 bootstraps: each `Bootstrap` op's input and a ring-switched input, traced through the graph. A bootstrap after an op
-that changes `n_slots` (e.g. `HomSumSlots`, `HomMuxConv`) gets its slot count's split from `BOOT_PARAMS_PER_N_SLOTS`,
-and an input that is never bootstrapped adds no levels.
+that changes `n_slots` (e.g. `HomSumSlots`, `HomMuxConv`) gets its slot count's split from the
+`per_n_slots` of its `boot_precision` profile (`BOOT_PRECISIONS`), and an input that is never bootstrapped adds no
+levels.
 
 For users, the key point is to size initial budget and scale assumptions to the graph you actually build.
 
