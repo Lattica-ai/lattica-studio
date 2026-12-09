@@ -147,7 +147,6 @@ class _MuxBlock(HomOp):
             self.convBN1 = _transition_conv_bn(model.conv1, model.bn1, *model.downsample, input_layout,
                                                first_relu_scale, second_relu_scale)
             self.split = HomSplitRealImag()
-            self.residual_part, self.shortcut_part = HomSlice(dim=0, key=0), HomSlice(dim=0, key=1)
         else:
             self.convBN1 = _conv_bn(model.conv1, model.bn1, input_layout, first_relu_scale)
             self.skip_delta = second_relu_scale
@@ -160,7 +159,7 @@ class _MuxBlock(HomOp):
     def forward(self, x: HomValue) -> HomValue:
         if self.is_transition:
             parts = self.split(self.convBN1(x))
-            residual, shortcut = self.residual_part(parts), self.shortcut_part(parts)
+            residual, shortcut = parts[0], parts[1]
         else:
             residual, shortcut = self.convBN1(x), self.skip_delta * x
 
