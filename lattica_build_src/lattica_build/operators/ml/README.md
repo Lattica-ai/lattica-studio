@@ -29,11 +29,11 @@ This folder contains model-oriented operators used to build encrypted inference 
 - `HomBatchNorm` stores affine constants as `(-1, 1, 1)` for channel-first broadcasting.
 - `HomMuxConv` takes the slots on the last axis, packed by its `MuxLayout`. Axes before them are a batch of maps,
   one ciphertext each, all convolved with the same weights; the output is `(*batch, output slots)`.
-- A `HomMuxConv` weight and bias may be complex: the conv is then one of complex values, whatever its input.
-  On a real input that computes two convs in one op. The real parts of the weight and bias give one conv, in
-  the real part of the output. Their imaginary parts give the other, in its imaginary part. Both convs share
-  the op's kernel size, stride and padding, and together they cost the rotations of one conv.
-  `HomSplitRealImag` separates the two outputs and returns twice each.
+- A `HomMuxConv` weight and bias may be complex when the input is real, which computes two convs in one op.
+  The real parts of the weight and bias give one conv, in the real part of the output. Their imaginary parts
+  give the other, in its imaginary part. Both convs share the op's kernel size, stride and padding, and
+  together they cost the rotations of one conv. `HomSplitRealImag` separates the two outputs and returns twice
+  each. A complex input is not supported with them: the conv would mix its real and imaginary parts.
 - `keep_gap=True` (square stride, `C_out = stride * C_in`): a strided `HomMuxConv` keeps the gap its stride opens
   instead of compacting the output. Far fewer rotations, but the map keeps the input's period, which slows the
   `n_slots`-dependent ops after it.
