@@ -67,18 +67,17 @@ class MuxLayout:
 
     def pack(self, x) -> torch.Tensor:
         """A (C, H, W) map as the slot vector a client encrypts."""
-        dtype = torch.complex128 if torch.as_tensor(x).is_complex() else torch.float64
-        x = torch.as_tensor(x, dtype=dtype)
+        x = torch.as_tensor(x)
+        x = x.to(torch.complex128 if x.is_complex() else torch.float64)
         assert tuple(x.shape) == (self.channels, self.height, self.width), (
             f"pack expects {(self.channels, self.height, self.width)}, got {tuple(x.shape)}")
-        vec = x.new_zeros(self.n_slots)
+        vec = torch.zeros(self.n_slots, dtype=x.dtype)
         vec[self.slot_map()] = x
         return vec
 
     def pack_channels(self, values) -> torch.Tensor:
         """A per-channel vector (C,) at every pixel of its channel, as slots."""
-        dtype = torch.complex128 if torch.as_tensor(values).is_complex() else torch.float64
-        values = torch.as_tensor(values, dtype=dtype)
+        values = torch.as_tensor(values)
         assert tuple(values.shape) == (self.channels,), (
             f"pack_channels expects {(self.channels,)}, got {tuple(values.shape)}")
         return self.pack(values[:, None, None].expand(self.channels, self.height, self.width))

@@ -78,14 +78,14 @@ class HomConvBase(HomOp):
 
     def _clear_conv2d(self, x, stride, padding, groups=1):
         data = self._require_clear_data()
-        tensors = data if isinstance(data, tuple) else (data,)
+        data = data if isinstance(data, tuple) else (data,)
+        # conv2d takes one type and does not promote, so the input and the data are cast to the type that torch's
+        # arithmetic would give them.
         dtype = x.dtype
-        for tensor in tensors:
-            if tensor.is_complex():
-                dtype = torch.promote_types(dtype, tensor.dtype)
-        x = x.to(dtype=dtype)
-        weight, *bias = (t.to(device=x.device, dtype=dtype) for t in tensors)
-        return functional.conv2d(x, weight, *bias, stride=stride, padding=padding,
+        for t in data:
+            dtype = torch.promote_types(dtype, t.dtype)
+        weight, *bias = (t.to(device=x.device, dtype=dtype) for t in data)
+        return functional.conv2d(x.to(dtype), weight, *bias, stride=stride, padding=padding,
                                  dilation=self.dilation, groups=groups)
 
 
