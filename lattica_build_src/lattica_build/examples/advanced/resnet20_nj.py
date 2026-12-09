@@ -23,7 +23,7 @@ from lattica_build.params.params import HomParams
 N = 2 ** 15
 PT_SCALE = 2 ** 26
 # One word of two 26-bit primes. With the "nj" profile's 4 StC primes and the 26-bit prime of its base word, a
-# bootstrap has 7 levels after EvalMod: a degree-14 ReLU (4), S1 in two levels and the convolutions. The input has the
+# bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and the convolutions. The input has the
 # same 7: the first conv, its ReLU (4), S1 in one level and the convolutions.
 Q_LIST_PRECISION = ((52, 26),)
 # 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
@@ -41,13 +41,13 @@ RELU = json.loads((Path(__file__).parent / "data" / "resnet20_relu_per_channel_d
 DELTA_INITIAL = torch.tensor(RELU["stem"]["delta"], dtype=torch.float64)
 DELTAS = [[[torch.tensor(RELU[f"L{layer}B{block}r{r}"]["delta"], dtype=torch.float64) for r in (1, 2)]
            for block in (1, 2, 3)] for layer in (1, 2, 3)]
-# Per ReLU position after the first ("L{layer}B{block}r{1|2}") and per channel c: the Chebyshev coefficients (degree 14,
+# Per ReLU position after the first ("L{layer}B{block}r{1|2}") and per channel c: the Chebyshev coefficients (degree 12,
 # on t = s / s_max) of a polynomial A_c(s) ~ max(0, u), where s = D sin(2 pi u / D) / (2 pi) is what EvalMod returns for
 # u = delta_c y (D = 2**log_delta, delta_c of DELTAS): the inverse sine and the ReLU in one polynomial.
-# A_c = (o + q_c) / 2, with o an odd degree-13 least-squares fit of the inverse sine u(s) on [-s_max, s_max] and q_c an
-# even degree-14 least-squares fit of |u(s)| on the channel's recorded inputs (those of RELU's fits), plus 1e-3
+# A_c = (o + q_c) / 2, with o an odd degree-11 least-squares fit of the inverse sine u(s) on [-s_max, s_max] and q_c an
+# even degree-12 least-squares fit of |u(s)| on the channel's recorded inputs (those of RELU's fits), plus 1e-3
 # of a uniform weight over [0, s_max]; s_max is the sine of 1.3. No labels and no training.
-FOLDED = json.loads((Path(__file__).parent / "data" / "resnet20_relu_per_channel_deg14_folded.json").read_text())
+FOLDED = json.loads((Path(__file__).parent / "data" / "resnet20_relu_per_channel_deg12_folded.json").read_text())
 # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
 MESSAGE_SCALE = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - FOLDED["log_delta"])
 

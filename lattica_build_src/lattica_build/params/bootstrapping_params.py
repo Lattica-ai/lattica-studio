@@ -127,7 +127,7 @@ BOOT_PRECISIONS = {
     # EvalMod's end at its activation's first prime. So the exit layout's fields are unused. q0 has 31 bits too. The StC
     # section has 4 primes of 26 bits, the pipeline scale, rather than one per DFT level: with a pipeline word of two
     # 26-bit primes and the 26-bit prime the base word holds before q0, a fused bootstrap has 7 levels after EvalMod, a
-    # degree-14 activation (4), S1 in two levels and one for the linear layers, and its output is on q0, the next
+    # degree-12 activation (4), S1 in two levels and one for the linear layers, and its output is on q0, the next
     # bootstrap's input. A fresh input that holds the StC rows (input_holds_stc_rows) has the same 7 levels, for a first
     # layer without a bootstrap. The CtS takes each split reversed, so its level-conserving first level has 2**3
     # diagonals times 4 trace rotations at 2**12 slots, 2**4 times 2 at 2**13 and 2**5 at 2**14: 32 terms each. Its
