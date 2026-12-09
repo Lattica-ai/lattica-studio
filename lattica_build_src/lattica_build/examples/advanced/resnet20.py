@@ -95,19 +95,22 @@ def _conv_bn(conv, bn, layout, delta, *, weight=None):
 
 
 def _transition_conv_bn(conv, bn, skip_conv, skip_bn, layout, delta, skip_delta):
-    """A transition block's strided 3x3 conv and its 1x1 shortcut conv as one mux conv, each with its batch norm
-    and the next ReLU's 1/delta folded in. Both read the same input at the same stride, so the shortcut's weight
-    goes in the imaginary part of the 3x3's center tap, and its output comes out in the imaginary part.
-    HomSplitRealImag returns twice each part, so the weight and the bias are halved."""
-    assert (tuple(conv.kernel_size), tuple(conv.padding), tuple(skip_conv.kernel_size)) == ((3, 3), (1, 1), (1, 1))
-    assert skip_conv.stride == conv.stride
+    """A transition block's strided conv and its shortcut conv as one mux conv, each with its batch norm and the
+    next ReLU's 1/delta folded in. Both read the same input at the same stride, and the shortcut's taps are among
+    the main conv's. So the shortcut's weight goes in the imaginary part of those taps, and its output comes out
+    in the imaginary part. HomSplitRealImag returns twice each part, so the weight and the bias are halved."""
+    assert skip_conv.stride == conv.stride and tuple(skip_conv.dilation) == tuple(conv.dilation) == (1, 1)
+    # The shortcut's tap (0, 0) reads the input pixel of the main conv's tap `first`: 1x1 in a padded 3x3, its center.
+    first = [pad - skip_pad for pad, skip_pad in zip(conv.padding, skip_conv.padding)]
+    last = [f + size for f, size in zip(first, skip_conv.kernel_size)]
+    assert min(first) >= 0 and all(l <= size for l, size in zip(last, conv.kernel_size))
     _, height, width = layout
     weight, bias = (t.detach().to(torch.complex128) for t in HomMuxConv._fold_batch_norm(
         conv.weight, None, bn.running_mean, bn.running_var, bn.weight, bn.bias, bn.eps, delta))
     skip_weight, skip_bias = (t.detach() for t in HomMuxConv._fold_batch_norm(
         skip_conv.weight, None, skip_bn.running_mean, skip_bn.running_var, skip_bn.weight, skip_bn.bias,
         skip_bn.eps, skip_delta))
-    weight[:, :, 1, 1] += 1j * skip_weight[:, :, 0, 0]
+    weight[:, :, first[0]:last[0], first[1]:last[1]] += 1j * skip_weight
     return HomMuxConv(
         kernel_shape=tuple(weight.shape), image_hw=(height, width),
         stride=conv.stride, padding=conv.padding, dilation=conv.dilation, bias=True,
