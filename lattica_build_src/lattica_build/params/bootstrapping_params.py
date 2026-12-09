@@ -78,16 +78,12 @@ BOOT_PARAMS_PER_N_SLOTS = {
 LCR_MAX_TERMS = 192
 # The level-conserving first CtS level's keys need special primes of more than this many bits in all.
 LCR_MIN_SPECIAL_BITS = 170
-# A level-conserving chain's EvalMod rows, one word fewer than one per level: the cosine's rows, then two words for the
-# three double angles, last so that every row dropped whole comes before the ones still active. Double angle i squares
-# its input and drops primes of d_i bits, so in bits its output scale s_i and its input's satisfy s_(i-1) =
-# (s_i + d_i) / 2, from s_3 = exit back to the cosine's output s_0. Its precision is the scale it keeps, and each
-# later double angle doubles its error. Double angle 1 keeps its input's scale when d_1 is about s_0, some 46 bits, more
-# than a word holds next to another double angle's prime, so it drops a prime of each word, 20 and 29 bits; double
-# angle 2 drops the first word's 42-bit prime, and double angle 3, whose error no later one doubles, the second word's
-# 33-bit one. Both are 62-bit words, the most a word may hold (WORD_LIMIT_BITS), so their primes come from just below
-# their powers of two. LCR_DOUBLE_ANGLE_ROWS: the EvalMod rows each double angle drops a prime of, the first prime
-# each row has left.
+# A level-conserving chain's EvalMod rows: the cosine's five, then two 62-bit words (WORD_LIMIT_BITS) for the three
+# double angles. Double angle i squares its input, of scale 2**s_(i-1), and drops primes of d_i bits, so
+# s_(i-1) = (s_i + d_i) / 2, back from s_3 = exit. Double angle 1 keeps its input's scale when d_1 is about s_0, some 46
+# bits, more than one word holds next to another prime, so it drops a prime of each word, 20 and 29 bits. Double angle
+# 2 drops the first word's 42-bit prime, and double angle 3, whose error no later one doubles, the second word's 33-bit
+# one. LCR_DOUBLE_ANGLE_ROWS: for each double angle, the EvalMod rows whose first remaining prime it drops.
 LCR_EVAL_MOD_ROWS = ((53,),) * 5 + ((62, 42), (62, 33))
 LCR_DOUBLE_ANGLE_ROWS = ((5, 6), (5,), (6,))
 # A level-conserving chain's StC scale: its words hold two primes just below 2**31 (62-bit rows, WORD_LIMIT_BITS)

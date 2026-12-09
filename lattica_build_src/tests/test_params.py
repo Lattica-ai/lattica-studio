@@ -107,6 +107,13 @@ def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
     assert all(math.prod(chain.factors_per_row[row]) > 2 ** 61.9 for row in chain.section_rows["boot_stc"])
 
 
+def test_a_chain_row_wider_than_the_word_limit_is_refused():
+    """A 63-bit row, two primes just above 2**31 and 2**32, has a modulus above the kernels' limit of 2**62."""
+    params = HomParams(n=2 ** 14, full_q_list_precision=((63, 32),), pt_scale=2 ** 30, num_special_primes=1)
+    with pytest.raises(ValueError, match="at most 62 bits"):
+        ModulusChain(params)
+
+
 @pytest.mark.parametrize("slim_boot, q_list", [
     (False, ((60, 30),) * 3 + ((30,),)), (False, ((40,),) * 4), (True, ((40,),) * 4)],
     ids=["two_prime_rows", "one_prime_rows", "slim"])
