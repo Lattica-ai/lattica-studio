@@ -95,26 +95,15 @@ def _conv_bn(conv, bn, layout, delta, *, weight=None):
 
 
 def _transition_conv_bn(conv, bn, skip_conv, skip_bn, layout, delta, skip_delta):
-    """A transition block's strided conv and its shortcut conv as one mux conv, each with its batch norm and the
-    next ReLU's 1/delta folded in. Both read the same input at the same stride, and the shortcut's taps are among
-    the main conv's. So the shortcut's weight goes in the imaginary part of those taps, and its output comes out
-    in the imaginary part. HomSplitRealImag returns twice each part, so the weight and the bias are halved."""
-    assert skip_conv.stride == conv.stride and tuple(skip_conv.dilation) == tuple(conv.dilation) == (1, 1)
-    # The shortcut's tap (0, 0) reads the input pixel of the main conv's tap `first`: 1x1 in a padded 3x3, its center.
-    first = [pad - skip_pad for pad, skip_pad in zip(conv.padding, skip_conv.padding)]
-    last = [f + size for f, size in zip(first, skip_conv.kernel_size)]
-    assert min(first) >= 0 and all(l <= size for l, size in zip(last, conv.kernel_size))
-    _, height, width = layout
-    weight, bias = (t.detach().to(torch.complex128) for t in HomMuxConv._fold_batch_norm(
-        conv.weight, None, bn.running_mean, bn.running_var, bn.weight, bn.bias, bn.eps, delta))
-    skip_weight, skip_bias = (t.detach() for t in HomMuxConv._fold_batch_norm(
-        skip_conv.weight, None, skip_bn.running_mean, skip_bn.running_var, skip_bn.weight, skip_bn.bias,
-        skip_bn.eps, skip_delta))
-    weight[:, :, first[0]:last[0], first[1]:last[1]] += 1j * skip_weight
-    return HomMuxConv(
-        kernel_shape=tuple(weight.shape), image_hw=(height, width),
-        stride=conv.stride, padding=conv.padding, dilation=conv.dilation, bias=True,
-    ).set_data(weight / 2, (bias + 1j * skip_bias) / 2)
+    """A transition block's strided 3x3 conv and its 1x1 shortcut conv as one mux conv. The 3x3 is the real part of
+    the weight and bias. The 1x1 reads the 3x3's center pixel, so it is the imaginary part of that tap, and its
+    output comes out in the imaginary part. HomSplitRealImag returns twice each part, so both are halved."""
+    main, skip = _conv_bn(conv, bn, layout, delta), _conv_bn(skip_conv, skip_bn, layout, skip_delta)
+    (weight, bias), (skip_weight, skip_bias) = main.data, skip.data
+    weight = weight.to(torch.complex128)
+    weight[:, :, 1, 1] += 1j * skip_weight[:, :, 0, 0]
+    return HomMuxConv(main.kernel_shape, main.image_hw, main.stride, main.padding, main.dilation,
+                      bias=True).set_data(weight / 2, (bias + 1j * skip_bias) / 2)
 
 
 # A bootstrap sits right before each ReLU: the ReLU takes 6 of its 7 levels and the
