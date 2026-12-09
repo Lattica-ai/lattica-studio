@@ -95,7 +95,8 @@ Design guidance:
 - keep choices within available prime buckets,
 - use multi-column rows when you want finer drop control,
 
-Prime buckets are loaded from `good_primes.json`, so unsupported precision values will fail at build time.
+Prime buckets are loaded from `good_primes_above.json`, and for a 62-bit row from `good_primes_below.json`, so
+unsupported precision values will fail at build time. A row holds at most 62 bits.
 
 ## Modswitch controls in operators
 
@@ -166,9 +167,6 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
     switch's noise grows with its largest digit over the special primes' product).
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
-  - At a ring dimension with a known 128-bit bound (`MAX_LOG_QP_128`) that holds for the secret key, the chain
-    holds as many special primes as a key of one digit can have within that bound (`ModulusChain`). It then has more
-    than `num_special_primes`, which still sets `g_base_bits`.
 
 Pick decomposition settings with your backend performance profile in mind.
 
@@ -198,8 +196,9 @@ During pipeline serialization:
 
 The bootstrap chain (its CtS and StC levels and CtS prime size) serves exactly the slot counts the pipeline
 bootstraps: each `Bootstrap` and `HomFusedBootstrap` op's input and a ring-switched input, traced through the graph.
-A bootstrap after an op that changes `n_slots` (e.g. `HomSumSlots`, `HomMuxConv`) gets its slot count's split from
-`BOOT_PARAMS_PER_N_SLOTS`, and an input that is never bootstrapped adds no levels.
+A bootstrap after an op that changes `n_slots` (e.g. `HomSumSlots`, `HomMuxConv`) gets its slot count's split from the
+`per_n_slots` of its `boot_precision` profile (`BOOT_PRECISIONS`), and an input that is never bootstrapped adds no
+levels.
 
 For users, the key point is to size initial budget and scale assumptions to the graph you actually build.
 
