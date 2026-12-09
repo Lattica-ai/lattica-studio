@@ -12,8 +12,9 @@ from decimal import Decimal
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
 
-# The smallest scale a target_output_scale may leave an op's constant: below it the constant loses precision
-MIN_CONSTANT_SCALE = 2 ** 20
+# The smallest scale a target_output_scale may leave each constant of an op: below it the constant loses precision.
+# 2^15 is the scale of each mask when two masks share a 30-bit prime, the smallest scale an op takes by default.
+MIN_CONSTANT_SCALE = 2 ** 15
 
 
 class ModulusChain():
@@ -171,7 +172,7 @@ def apply_drop_config(
         pt_scale=new_scale,
     )
 
-def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int], op_scale_up: int | None, target_output_scale: int | None = None) -> HomValue:
+def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int], op_scale_up: int | None, target_output_scale: int | None = None, constants_per_level: int = 1) -> HomValue:
     """Optionally drop a single row/col based on an optional with_modswitch flag.
 
     if op_scale_up is None:
@@ -179,8 +180,8 @@ def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_mods
         if with_modswitch=False, scale-up by the default pt_scale.
     if op_scale_up is a number, scale-up by that number.
     if target_output_scale is a number, the op scales up by the factor that brings the output's pt_scale to
-    target_output_scale, so op_scale_up must be None. That factor is the scale the op's constant is encoded at:
-    below MIN_CONSTANT_SCALE, a ValueError is raised.
+    target_output_scale, so op_scale_up must be None. The op's constants_per_level constants share that factor:
+    each one is encoded at its constants_per_level-th root, and below MIN_CONSTANT_SCALE a ValueError is raised.
 
     """
     if op_scale_up is not None and target_output_scale is not None:
@@ -202,19 +203,21 @@ def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_mods
     if target_output_scale is None:
         return res
     scale_down_by = drop_config[2] if with_modswitch else 1
-    constant_scale = Decimal(target_output_scale) * scale_down_by / Decimal(input.pt_scale)
+    level_scale = Decimal(target_output_scale) * scale_down_by / Decimal(input.pt_scale)
+    constant_scale = level_scale ** (Decimal(1) / constants_per_level)
     if constant_scale < MIN_CONSTANT_SCALE:
-        smallest_target = math.ceil(MIN_CONSTANT_SCALE * Decimal(input.pt_scale) / scale_down_by)
+        smallest_target = math.ceil(MIN_CONSTANT_SCALE ** constants_per_level * Decimal(input.pt_scale) / scale_down_by)
         raise ValueError(
-            f"target_output_scale={target_output_scale} encodes the op's constant at a scale of "
+            f"target_output_scale={target_output_scale} encodes each of the op's constants at a scale of "
             f"2^{math.log2(constant_scale):.1f}, below the minimum 2^{math.log2(MIN_CONSTANT_SCALE):.0f}: the "
-            f"constant would lose precision. The smallest target_output_scale here is {smallest_target}.")
+            f"constants would lose precision. The smallest target_output_scale here is {smallest_target}.")
     # a Decimal: an int above 2^53 is rounded when the trace is written
     return res.make_copy(pt_scale=Decimal(target_output_scale))
 
-def infer_modswitch_by_num_levels(hom_params: 'HomParams', input: HomValue, num_levels: int, rows_budget: Sequence[int], target_output_scale: int | None = None) -> HomValue:
+def infer_modswitch_by_num_levels(hom_params: 'HomParams', input: HomValue, num_levels: int, rows_budget: Sequence[int], target_output_scale: int | None = None, constants_per_level: int = 1) -> HomValue:
     """Drop multiple rows/cols according to the `num_levels` param. If target_output_scale is a number, the last
-    level brings the output's pt_scale to it, which needs num_levels >= 1."""
+    level brings the output's pt_scale to it, which needs num_levels >= 1. constants_per_level is the number of constants
+    the op multiplies by in a level."""
     if target_output_scale is not None and num_levels < 1:
         raise ValueError(f"target_output_scale={target_output_scale} was given, but the op consumes no level here: "
                          f"it multiplies by no constant whose scale could set the output's.")
@@ -222,6 +225,7 @@ def infer_modswitch_by_num_levels(hom_params: 'HomParams', input: HomValue, num_
         input = infer_optional_modswitch(
             hom_params, input, True, rows_budget, op_scale_up=None,
             target_output_scale=target_output_scale if level == num_levels - 1 else None,
+            constants_per_level=constants_per_level,
         )
     return input
 

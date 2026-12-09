@@ -154,10 +154,14 @@ The build raises `ValueError` when:
 - an op gets both `target_output_scale` and a scale-up (`pt_scale`, or `mul_scale` on `HomLinear`),
 - the op multiplies by no constant: a polynomial of degree 0, a `HomRunningSum` along another axis than the slot
   axis, a `HomExpand` or `HomRunningSum` with no stage,
-- the target leaves the constant a scale below 2^20 (`MIN_CONSTANT_SCALE`), where it would lose precision. That
-  scale is `target_output_scale` × dropped primes ÷ input `pt_scale` with a mod switch, and `target_output_scale` ÷
+- the target leaves a constant a scale below 2^15 (`MIN_CONSTANT_SCALE`), where it would lose precision. The op's
+  scale-up is `target_output_scale` × dropped primes ÷ input `pt_scale` with a mod switch, and `target_output_scale` ÷
   input `pt_scale` without one, so without a mod switch the target has to be well above the input's `pt_scale`.
-  For `HomExpand` and `HomRunningSum` it is the scale of a level, which its masks share.
+  For `HomExpand` and `HomRunningSum` the scale of each mask of the last level is checked: the k-th root of that
+  scale-up, with k = `stages_per_level`.
+
+A target below the input's `pt_scale` also lowers the output's precision, whatever the constant's scale: the same
+noise weighs more at a smaller scale.
 
 ### `with_modswitch=True` and net scale preservation
 

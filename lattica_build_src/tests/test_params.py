@@ -271,13 +271,30 @@ def test_relu_target_output_scale_on_a_custom_input_that_already_occurred():
 
 @pytest.mark.parametrize('with_modswitch, target, input_scale, constant_bits', [
     (False, 2 ** 35, 2 ** 30, '5.0'),   # the target over the input's scale
-    (True, 2 ** 5, 2 ** 50, '15.0'),    # times the dropped 60-bit prime
+    (True, 2 ** 4, 2 ** 50, '14.0'),    # times the dropped 60-bit prime
 ], ids=['without_modswitch', 'with_modswitch'])
 def test_target_output_scale_rejects_a_constant_scale_below_the_minimum(with_modswitch, target, input_scale,
                                                                         constant_bits):
     const_mul = HomConstMul((32,), with_modswitch=with_modswitch, target_output_scale=target).set_data(torch.rand(32))
-    with pytest.raises(ValueError, match=rf"constant at a scale of 2\^{constant_bits}, below the minimum 2\^20"):
+    with pytest.raises(ValueError, match=rf"constants at a scale of 2\^{constant_bits}, below the minimum 2\^15"):
         _traced_hom_input_and_output(const_mul, (32,), pt_scale=input_scale)
+
+
+def _running_sum_with_two_masks_per_level(target_output_scale):
+    return HomRunningSum(k=16, stage_sizes=(2, 2, 2, 2), stages_per_level=2, target_output_scale=target_output_scale)
+
+
+def test_target_output_scale_checks_each_mask_of_a_level():
+    """Two masks share the last level's scale-up, 2^28 here: each one is at 2^14."""
+    with pytest.raises(ValueError, match=r"constants at a scale of 2\^14.0, below the minimum 2\^15"):
+        _traced_hom_input_and_output(_running_sum_with_two_masks_per_level(2 ** 18), (32,), pt_scale=2 ** 50)
+
+
+def test_target_output_scale_accepts_two_masks_on_a_30_bit_prime():
+    """A target equal to the input's pt_scale leaves each mask at the scale it has without a target, 2^15."""
+    output = _traced_hom_input_and_output(
+        _running_sum_with_two_masks_per_level(2 ** 30), (32,), full_q_list_precision=((30,),) * 8)[1]
+    assert Decimal(output["pt_scale"]) == 2 ** 30
 
 
 def test_target_output_scale_above_the_float_precision_is_traced_exactly():
