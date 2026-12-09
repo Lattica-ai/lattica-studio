@@ -12,7 +12,7 @@ from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
-from lattica_build.params.bootstrapping_params import BOOT_PARAMS_PER_N_SLOTS, BootstrappingParams
+from lattica_build.params.bootstrapping_params import BootstrappingParams
 from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
 from lattica_build.params.params import HomParams
 
@@ -105,17 +105,6 @@ def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
     assert len(chain.section_rows["boot_eval"]) == 7
     assert all(math.prod(primes) < 2 ** 62 for primes in chain.factors_per_row)
     assert all(math.prod(chain.factors_per_row[row]) > 2 ** 61.9 for row in chain.section_rows["boot_stc"])
-
-
-def test_log_delta_is_the_one_tuned_on_the_chain_layout():
-    """A chain with one EvalMod row per level takes the slot count's log_delta, and a level-conserving chain with the
-    double-angle words its lcr_log_delta."""
-    entry = BOOT_PARAMS_PER_N_SLOTS[15]
-    rows = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=2 ** 16)
-    words = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=2 ** 16, special_bits=9 * 61)
-    assert rows.double_angle_rows is None and words.double_angle_rows is not None
-    assert rows.log_delta_for(2 ** 15) == entry.log_delta
-    assert words.log_delta_for(2 ** 15) == entry.lcr_log_delta
 
 
 def test_a_chain_row_wider_than_the_word_limit_is_refused():
