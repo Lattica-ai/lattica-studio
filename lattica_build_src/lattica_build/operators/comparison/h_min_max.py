@@ -74,7 +74,7 @@ class HomMinMax(HomOp):
         """Return elementwise min or max according to `self.is_min`."""
         a_minus_b = a - b
         if self.target_output_scale is not None:
-            self.h_compare.set_output_scale_for_product(a_minus_b, a_minus_b, self.target_output_scale)
+            self.h_compare.h_sign.set_output_scale_for_product(a_minus_b, a_minus_b, self.target_output_scale)
         a_is_greater = self.h_compare(a, b)
         correction = a_minus_b * a_is_greater
 

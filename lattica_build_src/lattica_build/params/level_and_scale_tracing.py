@@ -292,7 +292,7 @@ def infer_factor_scale_for_product(hom_params: 'HomParams', factor: HomValue, ot
     drop_config = _get_config_for_row_or_col(
         hom_params.mod_chain, lower.active_rows, lower.active_cols, rows_budget=None
     )
-    return Decimal(target_output_scale * drop_config[2]) / Decimal(other.pt_scale)
+    return Decimal(target_output_scale) * drop_config[2] / Decimal(other.pt_scale)
 
 def init_levels_after_bootstrap(input, hom_params, target_output_scale=None):
     """Initialize the active rows and cols for a fresh ciphertext. Its pt_scale is the input's, or

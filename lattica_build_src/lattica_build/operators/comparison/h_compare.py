@@ -61,11 +61,6 @@ class HomCompare(HomOp):
             target_output_scale=target_output_scale,
         )
 
-    def set_output_scale_for_product(self, a_minus_b: HomValue, other: HomValue, target_output_scale: int) -> None:
-        """Set the plaintext scale of the output for `a_minus_b`, the value the sign receives, so that its product
-        with `other`, after the product's mod switch, is at target_output_scale."""
-        self.h_sign.set_output_scale_for_product(a_minus_b, other, target_output_scale)
-
     def forward(self, a: HomValue, b: HomValue) -> HomValue:
         """Return an approximate greater-than indicator for `a` vs `b`."""
         return self.h_sign(a - b) + 0.5

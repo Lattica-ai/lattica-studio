@@ -71,13 +71,12 @@ class HomSign(HomOp):
             return
         hom_params = tracer.hom_params
         x, other = tracer.recorded_state(x), tracer.recorded_state(other)
-        # the output's level for x: a stage's levels do not depend on its target_output_scale.
-        # These drops are not traced, so they are taken out of the chain's drop_order.
-        traced_drops = len(hom_params.mod_chain.drop_order)
+        # the output's level for x: a stage's levels do not depend on its target_output_scale,
+        # so the last stage is run without the one a previous call set
+        self.h_poly_ops[-1].target_output_scale = None
         for h_poly in self.h_poly_ops:
             x = h_poly.infer_output_shape(x, internal_n=hom_params.internal_n)
             x = h_poly.infer_output_level_and_scale(x, hom_params=hom_params)
-        del hom_params.mod_chain.drop_order[traced_drops:]
         self.h_poly_ops[-1].target_output_scale = infer_factor_scale_for_product(
             hom_params, x, other, target_output_scale
         )

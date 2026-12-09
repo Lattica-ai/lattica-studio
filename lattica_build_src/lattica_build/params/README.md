@@ -148,9 +148,6 @@ Every op that scales up a constant also takes `target_output_scale`: the `pt_sca
 The op then picks the constant's scale-up itself, `target_output_scale` × dropped primes ÷ input `pt_scale`,
 and consumes the same levels as without it.
 
-It is taken by `HomConstMul`, `HomMatMul`, `HomLinear`, `HomConv`, `HomAvgPool`, `HomBatchNorm`, `HomConvBnFused`,
-`HomMuxConv`, `HomMuxConvBnFused`, `HomPolyEvalBase`, `HomPolyEval`, `HomPolyIndicator`, `HomHermiteIndicator`,
-`HomPolyThreshold`, `HomSign`, `HomCompare`, `HomReLU`, `HomMin`, `HomMax`, `HomExpand` and `HomRunningSum`.
 `Bootstrap` and `HomRingSwitch` take it too: their output is refreshed at that scale.
 
 The build raises `ValueError` when:
