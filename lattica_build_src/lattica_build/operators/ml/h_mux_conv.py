@@ -15,7 +15,7 @@ from lattica_build.params.level_and_scale_tracing import infer_optional_modswitc
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
-def _as_values(x) -> torch.Tensor:
+def _as_tensor(x) -> torch.Tensor:
     """x as a float64 tensor, or complex128 when it is complex."""
     x = torch.as_tensor(x)
     return x.to(torch.complex128 if x.is_complex() else torch.float64)
@@ -73,7 +73,7 @@ class MuxLayout:
 
     def pack(self, x) -> torch.Tensor:
         """A (C, H, W) map as the slot vector a client encrypts."""
-        x = _as_values(x)
+        x = _as_tensor(x)
         assert tuple(x.shape) == (self.channels, self.height, self.width), (
             f"pack expects {(self.channels, self.height, self.width)}, got {tuple(x.shape)}")
         vec = torch.zeros(self.n_slots, dtype=x.dtype)
@@ -82,7 +82,7 @@ class MuxLayout:
 
     def pack_channels(self, values) -> torch.Tensor:
         """A per-channel vector (C,) at every pixel of its channel, as slots."""
-        values = _as_values(values)
+        values = _as_tensor(values)
         assert tuple(values.shape) == (self.channels,), (
             f"pack_channels expects {(self.channels,)}, got {tuple(values.shape)}")
         return self.pack(values[:, None, None].expand(self.channels, self.height, self.width))
@@ -173,7 +173,7 @@ class HomMuxConv(HomConvBase):
             assert bias is None, "HomMuxConv defined with bias=False, but got a bias"
             return super().set_data(weight)
         assert bias is not None, "HomMuxConv defined with bias=True, but the bias is missing"
-        bias = _as_values(bias)
+        bias = _as_tensor(bias)
         assert bias.shape == (self.kernel_shape[0],), (
             f"mux conv bias should be 1D of length {self.kernel_shape[0]}, got {tuple(bias.shape)}")
         return super().set_data(weight, bias)
