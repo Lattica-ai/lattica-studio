@@ -46,30 +46,33 @@ class SlotCountParams:
     # The headroom q0/|m|, in bits. Each bit divides the sine's cubic error (~6.6 m**3 / 4**log_delta, m: a coefficient
     # EvalMod sees; for REAL the slots' mean lands on the constant one) by 4 but doubles EvalMod's noise, which StC sums
     # over the coefficients. Fewer slots leave less noise to sum and give larger coefficients, so they take more. Tuned
-    # per slot count on zero-mean amplitude-1 data; from 2**12 slots up, together with exit_scale, on the
-    # level-conserving chain at output scale 2**30. An input with only q0 left must be at most 2 * q0 / 2**log_delta.
+    # per slot count on zero-mean amplitude-1 data, on a chain with one EvalMod row per level. An input with only q0
+    # left must be at most 2 * q0 / 2**log_delta.
     log_delta: int
-    # On a level-conserving chain (lcr_first_cts), EvalMod's exit scale in bits. The double angles there drop primes
-    # that differ from their scales (LCR_EVAL_MOD_ROWS), so the cosine is aimed so that EvalMod ends at 2**exit_scale.
-    # The StC then brings exit_scale - log_delta bits down to the output scale: a higher exit keeps more precision in
-    # the double angles and leaves fewer bits to the StC's plaintexts. Tuned per slot count at output scale 2**30,
-    # between the best REAL and the best COMPLEX exit. None: the slot count has no such chain.
+    # The headroom on a level-conserving chain whose double angles drop the primes of their own words
+    # (LCR_EVAL_MOD_ROWS), tuned together with exit_scale at output scale 2**30. None: the slot count has no such chain.
+    lcr_log_delta: int | None
+    # On that chain, EvalMod's exit scale in bits. The double angles there drop primes that differ from their scales,
+    # so the cosine is aimed so that EvalMod ends at 2**exit_scale. The StC then brings exit_scale - lcr_log_delta bits
+    # down to the output scale: a higher exit keeps more precision in the double angles and leaves fewer bits to the
+    # StC's plaintexts. Tuned per slot count at output scale 2**30, between the best REAL and the best COMPLEX exit.
+    # None: the slot count has no such chain.
     exit_scale: int | None
 
 
 # The bootstrap's parameters per number of slots, by log2(n_slots).
 BOOT_PARAMS_PER_N_SLOTS = {
-    5:  SlotCountParams((5,), 55, 9, None),
-    6:  SlotCountParams((3, 3), 44, 8, None),
-    7:  SlotCountParams((3, 4), 45, 8, None),
-    8:  SlotCountParams((3, 5), 46, 7, None),
-    9:  SlotCountParams((4, 5), 47, 7, None),
-    10: SlotCountParams((3, 3, 4), 45, 7, None),
-    11: SlotCountParams((3, 3, 5), 46, 6, None),
-    12: SlotCountParams((3, 3, 3, 3), 45, 5, 61),
-    13: SlotCountParams((3, 3, 3, 4), 46, 5, 61),
-    14: SlotCountParams((3, 3, 4, 4), 47, 4, 59),
-    15: SlotCountParams((3, 4, 4, 4), 47, 3, 58),
+    5:  SlotCountParams((5,), 55, 9, None, None),
+    6:  SlotCountParams((3, 3), 44, 8, None, None),
+    7:  SlotCountParams((3, 4), 45, 8, None, None),
+    8:  SlotCountParams((3, 5), 46, 7, None, None),
+    9:  SlotCountParams((4, 5), 47, 7, None, None),
+    10: SlotCountParams((3, 3, 4), 45, 7, None, None),
+    11: SlotCountParams((3, 3, 5), 46, 6, None, None),
+    12: SlotCountParams((3, 3, 3, 3), 45, 6, 5, 61),
+    13: SlotCountParams((3, 3, 3, 4), 46, 5, 5, 61),
+    14: SlotCountParams((3, 3, 4, 4), 47, 5, 4, 59),
+    15: SlotCountParams((3, 4, 4, 4), 47, 4, 3, 58),
 }
 
 
@@ -184,10 +187,12 @@ class BootstrappingParams:
 
     def log_delta_for(self, n_slots: int) -> int:
         """The headroom q0/|m| of a bootstrap of n_slots slots: SLIM's own (its EvalMod sees the slots),
-        else its slot count's (fewer slots take more)."""
+        else its slot count's (fewer slots take more), the level-conserving one on a chain with the double-angle
+        words."""
         if self.slim_boot:
             return BOOT_CONFIGURATION['log_delta_slim']
-        return self._n_slots_entry(n_slots).log_delta
+        entry = self._n_slots_entry(n_slots)
+        return entry.log_delta if self.double_angle_rows is None else entry.lcr_log_delta
 
     def exit_scale_for(self, n_slots: int) -> int | None:
         """EvalMod's exit scale, in bits, of a bootstrap of n_slots slots on a level-conserving chain, whose double
