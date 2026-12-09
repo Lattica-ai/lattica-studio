@@ -187,8 +187,8 @@ class HomMuxConv(HomConvBase):
         batch = input.shape[:-1]
         x = input_layout.unpack(input.reshape(-1, input.shape[-1]))
         data = self._require_clear_data()
-        if (data[0] if isinstance(data, tuple) else data).is_complex():
-            x = x.to(torch.complex128)   # the clear conv casts its weight to the input's type
+        if any(t.is_complex() for t in (data if isinstance(data, tuple) else (data,))):
+            x = x.to(torch.complex128)   # the clear conv casts its weight and bias to the input's type
         y = self._clear_conv2d(x, stride=self.stride, padding=self.padding)
         out = torch.zeros(y.shape[0], output_layout.n_slots, dtype=y.dtype, device=input.device)
         out[:, output_layout.slot_map()] = y

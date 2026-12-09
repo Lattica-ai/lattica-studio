@@ -94,12 +94,13 @@ def _conv_bn(conv, bn, layout, delta, *, weight=None):
     ).set_data(weight, None, bn.running_mean, bn.running_var, bn.weight, bn.bias, bn.eps, delta)
 
 
-def _transition_conv_bn(conv, bn, delta, skip_conv, skip_bn, skip_delta, layout):
+def _transition_conv_bn(conv, bn, skip_conv, skip_bn, layout, delta, skip_delta):
     """A transition block's strided 3x3 conv and its 1x1 shortcut conv as one mux conv, each with its batch norm
     and the next ReLU's 1/delta folded in. Both read the same input at the same stride, so the shortcut's weight
     goes in the imaginary part of the 3x3's center tap, and its output comes out in the imaginary part.
     HomSplitRealImag returns twice each part, so the weight and the bias are halved."""
-    assert tuple(skip_conv.kernel_size) == (1, 1) and tuple(conv.padding) == (1, 1) and skip_conv.stride == conv.stride
+    assert (tuple(conv.kernel_size), tuple(conv.padding), tuple(skip_conv.kernel_size)) == ((3, 3), (1, 1), (1, 1))
+    assert skip_conv.stride == conv.stride
     _, height, width = layout
     weight, bias = (t.detach().to(torch.complex128) for t in HomMuxConv._fold_batch_norm(
         conv.weight, None, bn.running_mean, bn.running_var, bn.weight, bn.bias, bn.eps, delta))
@@ -140,8 +141,8 @@ class _MuxBlock(HomOp):
         self.is_transition = model.downsample is not None
         if self.is_transition:
             # one conv gives the residual in its real part and the shortcut in its imaginary part
-            self.convBN1 = _transition_conv_bn(model.conv1, model.bn1, first_relu_scale, *model.downsample,
-                                               second_relu_scale, input_layout)
+            self.convBN1 = _transition_conv_bn(model.conv1, model.bn1, *model.downsample, input_layout,
+                                               first_relu_scale, second_relu_scale)
             self.split = HomSplitRealImag()
             self.residual_part, self.shortcut_part = HomSlice(dim=0, key=0), HomSlice(dim=0, key=1)
         else:

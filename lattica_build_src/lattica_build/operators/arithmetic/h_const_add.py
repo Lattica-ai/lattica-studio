@@ -1,5 +1,7 @@
 """See `operators/arithmetic/README.md` for usage details."""
 
+import torch
+
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
 from lattica_build.params.shape_tracing import (
@@ -37,5 +39,8 @@ class HomConstAdd(HomOp):
         return output
 
     def forward_clear(self, input):
-        data = self._require_clear_data().to(device=input.device, dtype=input.dtype)
+        data = self._require_clear_data()
+        if data.is_complex():
+            input = input.to(torch.complex128)   # a real input would drop the data's imaginary part
+        data = data.to(device=input.device, dtype=input.dtype)
         return input + data
