@@ -78,7 +78,11 @@ class HomConvBase(HomOp):
 
     def _clear_conv2d(self, x, stride, padding, groups=1):
         data = self._require_clear_data()
-        weight, *bias = (t.to(x) for t in (data if isinstance(data, tuple) else (data,)))
+        data = data if isinstance(data, tuple) else (data,)
+        # conv2d takes one type. A complex weight or bias makes it complex, so that they keep their imaginary parts.
+        if any(t.is_complex() for t in data):
+            x = x.to(torch.complex128)
+        weight, *bias = (t.to(x) for t in data)
         return functional.conv2d(x, weight, *bias, stride=stride, padding=padding,
                                  dilation=self.dilation, groups=groups)
 
