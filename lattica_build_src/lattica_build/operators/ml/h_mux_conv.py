@@ -118,9 +118,10 @@ class HomMuxConv(HomConvBase):
     conv also re-interleaves its output to the C_out channels, in the same level.
     bias: a per-channel bias after the weight, added at every slot of
     its channel.
-    The weight and the bias may be complex. On a real input the output's real part is then the
-    conv with their real parts and its imaginary part the conv with their imaginary parts: two
-    convs for the rotations of one. HomSplitRealImag separates them.
+    The weight and the bias may be complex, which computes two convs of the same real input in
+    one op. Their real parts give one conv, in the real part of the output. Their imaginary
+    parts give the other, in its imaginary part. Both share this op's geometry, and together
+    they cost the rotations of one conv. HomSplitRealImag separates the two outputs.
     row_gap: the input layout's (MuxLayout). keep_gap: a strided conv's output keeps the
     gap its stride opens, its channels in the skipped columns, which takes far fewer
     rotations; the convs after it take its row_gap. Needs a square stride and
