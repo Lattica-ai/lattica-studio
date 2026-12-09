@@ -29,6 +29,9 @@ This folder contains model-oriented operators used to build encrypted inference 
 - `HomBatchNorm` stores affine constants as `(-1, 1, 1)` for channel-first broadcasting.
 - `HomMuxConv` takes the slots on the last axis, packed by its `MuxLayout`. Axes before them are a batch of maps,
   one ciphertext each, all convolved with the same weights; the output is `(*batch, output slots)`.
+- A `HomMuxConv` weight and bias may be complex. On a real input the output's real part is the conv with their
+  real parts and its imaginary part the conv with their imaginary parts: two convs of one geometry for the
+  rotations of one. `HomSplitRealImag` separates them.
 - `keep_gap=True` (square stride, `C_out = stride * C_in`): a strided `HomMuxConv` keeps the gap its stride opens
   instead of compacting the output. Far fewer rotations, but the map keeps the input's period, which slows the
   `n_slots`-dependent ops after it.
