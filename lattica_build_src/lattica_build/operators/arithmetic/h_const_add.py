@@ -37,4 +37,4 @@ class HomConstAdd(HomOp):
         return output
 
     def forward_clear(self, input):
-        return input + self._require_clear_data()
+        return input + self._require_clear_data().to(input.device)
