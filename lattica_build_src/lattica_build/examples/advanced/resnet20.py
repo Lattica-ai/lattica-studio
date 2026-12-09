@@ -99,6 +99,8 @@ def _transition_conv_bn(conv, bn, skip_conv, skip_bn, layout, delta, skip_delta)
     the weight and bias. The 1x1 reads the 3x3's center pixel, so it is the imaginary part of that tap, and its
     output comes out in the imaginary part. HomSplitRealImag returns twice each part, so both are halved."""
     main, skip = _conv_bn(conv, bn, layout, delta), _conv_bn(skip_conv, skip_bn, layout, skip_delta)
+    assert (main.kernel_size, main.padding) == ((3, 3), (1, 1)) and \
+        (skip.kernel_size, skip.padding, skip.stride) == ((1, 1), (0, 0), main.stride)
     (weight, bias), (skip_weight, skip_bias) = main.data, skip.data
     weight = weight.to(torch.complex128)
     weight[:, :, 1, 1] += 1j * skip_weight[:, :, 0, 0]
