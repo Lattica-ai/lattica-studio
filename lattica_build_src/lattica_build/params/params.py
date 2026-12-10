@@ -5,7 +5,7 @@ from numbers import Real
 from dataclasses import dataclass
 from typing import Any, Sequence, Tuple, Union
 
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS, DIGIT_HEADROOM_BITS, BootstrappingParams
+from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS, BootstrappingParams
 
 QListNorm = Tuple[Tuple[int, ...], ...]
 QListInput = Sequence[Sequence[int]]
@@ -91,11 +91,7 @@ class HomParams:
                     f"got {self.num_special_primes}"
                 )
             self.ghs_keyswtich_scale_precision = (61,) * self.num_special_primes
-            # The digits' capacity is DIGIT_HEADROOM_BITS below the special primes' product, but a digit holds at
-            # least one prime: a row (a, b, c) has primes of a - b, b - c and c bits.
-            largest_prime_bits = max(
-                max(a - b for a, b in zip(row, (*row[1:], 0))) for row in self.full_q_list_precision)
-            self.g_base_bits = max(61 * self.num_special_primes - DIGIT_HEADROOM_BITS, largest_prime_bits)
+            self.g_base_bits = 61 * self.num_special_primes
         else:
             if not isinstance(self.bv_gadget_bits, int) or self.bv_gadget_bits < 1:
                 raise ValueError(f"bv_gadget_bits must be an int >= 1; got {self.bv_gadget_bits!r}.")
@@ -175,8 +171,7 @@ class HomParams:
             if d["decomposition_type"]==DecompositionType.BV:
                 d["bv_gadget_bits"] = d.pop("g_base_bits")
             else:
-                d.pop("g_base_bits")
-                d["num_special_primes"] = len(d["ghs_keyswtich_scale_precision"])
+                d["num_special_primes"] = d.pop("g_base_bits") // 61
         d.pop("ghs_keyswtich_scale_precision", None)
 
         params = cls(**d)
