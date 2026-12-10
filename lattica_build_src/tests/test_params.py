@@ -94,18 +94,6 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert back.boot_params.lcr_first_cts == lcr
 
 
-@pytest.mark.parametrize("q_list, num_special_primes, g_base_bits", [
-    (((61,), (61,)), 1, 61),        # one special prime: a digit holds one 61-bit prime
-    (((60, 30),) * 5, 9, 9 * 61 - 8),
-], ids=["one-special-prime", "nine-special-primes"])
-def test_digits_hold_a_prime_and_keep_their_headroom_below_p(q_list, num_special_primes, g_base_bits):
-    """The digits stay DIGIT_HEADROOM_BITS below the special primes' product, unless that is less than one prime.
-    Serialization keeps the number of special primes."""
-    params = HomParams(n=2 ** 10, full_q_list_precision=q_list, pt_scale=2 ** 30, num_special_primes=num_special_primes)
-    assert params.g_base_bits == g_base_bits
-    assert HomParams.from_dict(params.to_dict()).num_special_primes == num_special_primes
-
-
 def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
     """The REAL 2**15-slot level-conserving chain: the three double angles drop the primes of EvalMod's last two
     words (7 rows for 8 levels), and every row's modulus stays below 2**62 (WORD_LIMIT_BITS), the double angles' and

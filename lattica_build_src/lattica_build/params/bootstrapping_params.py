@@ -92,9 +92,6 @@ LCR_DOUBLE_ANGLE_ROWS = ((5, 6), (5,), (6,))
 # A level-conserving chain's StC scale: its words hold two primes just below 2**31 (62-bit rows, WORD_LIMIT_BITS)
 # rather than 2**30, so the StC has room for the bits the higher EvalMod exit leaves it.
 LCR_STC_SCALE = 31
-# A key switch's noise grows with its largest digit over the special primes' product P: every digit stays this many
-# bits below the special primes it uses (a digit filled up to P costs the key switch several bits of precision).
-DIGIT_HEADROOM_BITS = 8
 
 
 class BootstrappingParams:
