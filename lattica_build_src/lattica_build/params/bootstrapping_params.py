@@ -1,6 +1,6 @@
 """See `params/README.md` for usage details."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 BOOT_CONFIGURATION = {
     'n_cosine_levels' : 5,
@@ -138,6 +138,11 @@ BOOT_PRECISIONS = {
     }, lcr_min_special_bits=100, eval_mod_rows=(), double_angle_rows=(), exit_stc_scale=26, sparse_secret_hw=30,
         base_host_bits_without_exits=26, stc_primes=4),
 }
+# "nj" with 2 StC primes: a chain of 8 words, whose fused bootstraps have 5 levels after EvalMod, for activations of
+# lower degree: degree 3 (2 levels) and S1 in two levels, or degree 7 (3 levels) and S1 in one, then one level for the
+# linear layers. A fresh input that holds the StC rows has the same 5 levels: the first conv, a degree-3 activation, S1
+# in one level and the linear layers.
+BOOT_PRECISIONS["nj8"] = replace(BOOT_PRECISIONS["nj"], stc_primes=2)
 
 
 class BootstrappingParams:
