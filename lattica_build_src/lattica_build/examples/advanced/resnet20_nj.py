@@ -28,7 +28,6 @@ PT_SCALE = 2 ** 26
 Q_LIST_PRECISION = ((52, 26),)
 # 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
 N_SPECIAL_PRIMES = 5
-SPECIAL_PRIME_BITS = 61
 # The maps of layers 1, 2 and 3 (32 x 32, 16 x 16 and 8 x 8)
 LAYOUTS = {1: NjLayout(16, 4), 2: NjLayout(32, 2), 3: NjLayout(64, 1)}
 S1_LEVELS = (4, 3)
@@ -164,8 +163,8 @@ class Pipeline(resnet20.Pipeline):
 
     def build_params(self):
         return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024,
-                         num_special_primes=N_SPECIAL_PRIMES, special_prime_bits=SPECIAL_PRIME_BITS, real_boot=False,
-                         n_slots=N // 2, boot_precision="nj", input_holds_stc_rows=True)
+                         num_special_primes=N_SPECIAL_PRIMES, real_boot=False, n_slots=N // 2, boot_precision="nj",
+                         input_holds_stc_rows=True)
 
     @staticmethod
     def pack_image(image):
