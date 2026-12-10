@@ -101,9 +101,11 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     (((60, 30),) * 5, 9, 9 * 61 - 8),
 ], ids=["one-special-prime", "nine-special-primes"])
 def test_digits_hold_a_prime_and_keep_their_headroom_below_p(q_list, num_special_primes, g_base_bits):
-    """The digits stay DIGIT_HEADROOM_BITS below the special primes' product, unless that is less than one prime."""
+    """The digits stay DIGIT_HEADROOM_BITS below the special primes' product, unless that is less than one prime.
+    Serialization keeps the number of special primes."""
     params = HomParams(n=2 ** 10, full_q_list_precision=q_list, pt_scale=2 ** 30, num_special_primes=num_special_primes)
     assert params.g_base_bits == g_base_bits
+    assert HomParams.from_dict(params.to_dict()).num_special_primes == num_special_primes
 
 
 def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
@@ -134,7 +136,7 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     primes."""
     n = 2 ** 15
     params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
-                       special_prime_bits=61, real_boot=False, boot_precision="nj", input_holds_stc_rows=True)
+                       real_boot=False, boot_precision="nj", input_holds_stc_rows=True)
     params.boot_params = BootstrappingParams.for_slot_counts(False, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n,
                                                              special_bits=5 * 61, precision="nj")
     chain = params.mod_chain = ModulusChain(params)
@@ -152,7 +154,7 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     assert (out.active_rows, out.active_cols, out.pt_scale) == (rows["boot_base"], [[0, 1]], 2 ** 28)
     back = HomParams.from_dict({**params.to_dict(), "bootstrapping": True})
     assert back.boot_params.q_list_precision == params.boot_params.q_list_precision
-    assert (back.num_special_primes, back.special_prime_bits) == (5, 61)
+    assert back.num_special_primes == 5
 
 
 def test_unknown_boot_precision_is_refused():
