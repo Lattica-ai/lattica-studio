@@ -16,6 +16,7 @@ from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.ml.h_mux_conv import HomMuxConv, HomMuxConvBnFused, MuxLayout
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.shape.h_slice import HomSlice
+from lattica_build.operators.slots.h_real_imag import HomSplitRealImag
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.params import HomParams
 
@@ -93,6 +94,20 @@ def _conv_bn(conv, bn, layout, delta, *, weight=None):
     ).set_data(weight, None, bn.running_mean, bn.running_var, bn.weight, bn.bias, bn.eps, delta)
 
 
+def _transition_conv_bn(conv, bn, skip_conv, skip_bn, layout, delta, skip_delta):
+    """A transition block's strided 3x3 conv and its 1x1 shortcut conv as one mux conv. The 3x3 is the real part of
+    the weight and bias. The 1x1 reads the 3x3's center pixel, so it is the imaginary part of that tap, and its
+    output comes out in the imaginary part. HomSplitRealImag returns twice each part, so both are halved."""
+    main, skip = _conv_bn(conv, bn, layout, delta), _conv_bn(skip_conv, skip_bn, layout, skip_delta)
+    assert (main.kernel_size, main.padding) == ((3, 3), (1, 1)) and \
+        (skip.kernel_size, skip.padding, skip.stride) == ((1, 1), (0, 0), main.stride)
+    (weight, bias), (skip_weight, skip_bias) = main.data, skip.data
+    weight = weight.to(torch.complex128)
+    weight[:, :, 1, 1] += 1j * skip_weight[:, :, 0, 0]
+    return HomMuxConv(main.kernel_shape, main.image_hw, main.stride, main.padding, main.dilation,
+                      bias=True).set_data(weight / 2, (bias + 1j * skip_bias) / 2)
+
+
 # A bootstrap sits right before each ReLU: the ReLU takes 6 of its 7 levels and the
 # next conv the last one, so every conv runs on the bottom of the chain.
 class _MuxStem(HomOp):
@@ -118,29 +133,30 @@ class _MuxBlock(HomOp):
         output_layout = LAYER_OUT[layer]
         first_relu_scale, second_relu_scale = DELTAS[layer - 1][block - 1]
         self.is_transition = model.downsample is not None
-        self.convBN1 = _conv_bn(model.conv1, model.bn1, input_layout, first_relu_scale)
+        if self.is_transition:
+            # one conv gives the residual in its real part and the shortcut in its imaginary part
+            self.convBN1 = _transition_conv_bn(model.conv1, model.bn1, *model.downsample, input_layout,
+                                               first_relu_scale, second_relu_scale)
+            self.split = HomSplitRealImag()
+        else:
+            self.convBN1 = _conv_bn(model.conv1, model.bn1, input_layout, first_relu_scale)
+            self.skip_delta = second_relu_scale
         self.bootstrap1 = Bootstrap()
         self.relu1 = make_relu(first_relu_scale)
         self.convBN2 = _conv_bn(model.conv2, model.bn2, output_layout, second_relu_scale)
-        if self.is_transition:
-            skip_conv, skip_bn = model.downsample
-            self.downsample = _conv_bn(skip_conv, skip_bn, input_layout, second_relu_scale)
-        else:
-            self.skip_delta = second_relu_scale
         self.bootstrap2 = Bootstrap()
         self.relu2 = make_relu(second_relu_scale)
 
     def forward(self, x: HomValue) -> HomValue:
-        residual = self.convBN1(x)
+        if self.is_transition:
+            parts = self.split(self.convBN1(x))
+            residual, shortcut = parts[0], parts[1]
+        else:
+            residual, shortcut = self.convBN1(x), self.skip_delta * x
+
         residual = self.bootstrap1(residual)
         residual = self.relu1(residual)
         residual = self.convBN2(residual)
-
-        if self.is_transition:
-            shortcut = self.downsample(x)
-        else:
-            shortcut = self.skip_delta * x
-
         x = residual + shortcut
         x = self.bootstrap2(x)
         return self.relu2(x)

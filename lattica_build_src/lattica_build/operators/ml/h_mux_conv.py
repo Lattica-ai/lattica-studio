@@ -67,16 +67,17 @@ class MuxLayout:
 
     def pack(self, x) -> torch.Tensor:
         """A (C, H, W) map as the slot vector a client encrypts."""
-        x = torch.as_tensor(x, dtype=torch.float64)
+        x = torch.as_tensor(x)
+        x = x.to(torch.complex128 if x.is_complex() else torch.float64)
         assert tuple(x.shape) == (self.channels, self.height, self.width), (
             f"pack expects {(self.channels, self.height, self.width)}, got {tuple(x.shape)}")
-        vec = torch.zeros(self.n_slots, dtype=torch.float64)
+        vec = torch.zeros(self.n_slots, dtype=x.dtype)
         vec[self.slot_map()] = x
         return vec
 
     def pack_channels(self, values) -> torch.Tensor:
         """A per-channel vector (C,) at every pixel of its channel, as slots."""
-        values = torch.as_tensor(values, dtype=torch.float64)
+        values = torch.as_tensor(values)
         assert tuple(values.shape) == (self.channels,), (
             f"pack_channels expects {(self.channels,)}, got {tuple(values.shape)}")
         return self.pack(values[:, None, None].expand(self.channels, self.height, self.width))
@@ -112,6 +113,11 @@ class HomMuxConv(HomConvBase):
     conv also re-interleaves its output to the C_out channels, in the same level.
     bias: a per-channel bias after the weight, added at every slot of
     its channel.
+    The weight and the bias may be complex when the input is real, which computes two convs in
+    one op. The real parts of the weight and bias give one conv, in the real part of the output.
+    Their imaginary parts give the other, in its imaginary part. Both share this op's geometry,
+    and together they cost the rotations of one conv. HomSplitRealImag separates the two outputs.
+    A complex input is not supported with them: the conv would mix its real and imaginary parts.
     row_gap: the input layout's (MuxLayout). keep_gap: a strided conv's output keeps the
     gap its stride opens, its channels in the skipped columns, which takes far fewer
     rotations; the convs after it take its row_gap. Needs a square stride and
@@ -163,7 +169,7 @@ class HomMuxConv(HomConvBase):
             assert bias is None, "HomMuxConv defined with bias=False, but got a bias"
             return super().set_data(weight)
         assert bias is not None, "HomMuxConv defined with bias=True, but the bias is missing"
-        bias = torch.as_tensor(bias, dtype=torch.float64)
+        bias = torch.as_tensor(bias)
         assert bias.shape == (self.kernel_shape[0],), (
             f"mux conv bias should be 1D of length {self.kernel_shape[0]}, got {tuple(bias.shape)}")
         return super().set_data(weight, bias)
@@ -178,7 +184,7 @@ class HomMuxConv(HomConvBase):
         batch = input.shape[:-1]
         x = input_layout.unpack(input.reshape(-1, input.shape[-1]))
         y = self._clear_conv2d(x, stride=self.stride, padding=self.padding)
-        out = torch.zeros(y.shape[0], output_layout.n_slots, dtype=input.dtype, device=input.device)
+        out = torch.zeros(y.shape[0], output_layout.n_slots, dtype=y.dtype, device=input.device)
         out[:, output_layout.slot_map()] = y
         return out.reshape(*batch, out.shape[-1])
 
