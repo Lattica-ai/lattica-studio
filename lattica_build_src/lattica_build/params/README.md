@@ -95,7 +95,8 @@ Design guidance:
 - keep choices within available prime buckets,
 - use multi-column rows when you want finer drop control,
 
-Prime buckets are loaded from `good_primes.json`, so unsupported precision values will fail at build time.
+Prime buckets are loaded from `good_primes_above.json`, and for a 62-bit row from `good_primes_below.json`, so
+unsupported precision values will fail at build time. A row holds at most 62 bits.
 
 ## Modswitch controls in operators
 
