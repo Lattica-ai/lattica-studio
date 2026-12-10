@@ -26,7 +26,7 @@ This folder contains model-oriented operators used to build encrypted inference 
 - `HomMatMul` broadcasts input shape against configured `dims`, then removes `mul_axis`.
 - `HomMatMul` may update `n_axis` when `mul_axis` intersects the packed axis.
 - `HomLinear` bias shape is derived from `dims` by removing `mul_axis`.
-- `HomBatchNorm` stores affine constants as `(-1, 1, 1)` for channel-first broadcasting.
+- `HomBatchNorm` stores its per-channel constants in the shape `dims`: `(C, 1)` for an input of shape `[C, H * W]`.
 - `HomMuxConv` takes the slots on the last axis, packed by its `MuxLayout`. Axes before them are a batch of maps,
   one ciphertext each, all convolved with the same weights; the output is `(*batch, output slots)`.
 - `keep_gap=True` (square stride, `C_out = stride * C_in`): a strided `HomMuxConv` keeps the gap its stride opens

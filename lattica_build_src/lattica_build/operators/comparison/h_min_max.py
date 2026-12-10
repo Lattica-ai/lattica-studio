@@ -31,6 +31,8 @@ class HomMinMax(HomOp):
         right: Upper bound of the expected input domain (currently must be 1).
         tol: Numerical tolerance forwarded to comparison internals.
         rows_budget: Optional allowed modulus rows for internal modswitch.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            of the last polynomial stage are scaled so that the output lands on it.
     """
 
     def __init__(
@@ -42,6 +44,7 @@ class HomMinMax(HomOp):
         right: float = 1.0,
         tol: float = 1e-8,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
 
@@ -52,6 +55,7 @@ class HomMinMax(HomOp):
             )
 
         self.is_min = is_min
+        self.target_output_scale = target_output_scale
 
         # Convert the requested min/max accuracy into the sign accuracy
         # required by the internal comparison.
@@ -68,7 +72,10 @@ class HomMinMax(HomOp):
 
     def forward(self, a: HomValue, b: HomValue) -> HomValue:
         """Return elementwise min or max according to `self.is_min`."""
+        a_minus_b = a - b
+        if self.target_output_scale is not None:
+            self.h_compare.h_sign.set_output_scale_for_product(a_minus_b, a_minus_b, self.target_output_scale)
         a_is_greater = self.h_compare(a, b)
-        correction = (a - b) * a_is_greater
+        correction = a_minus_b * a_is_greater
 
         return a - correction if self.is_min else b + correction

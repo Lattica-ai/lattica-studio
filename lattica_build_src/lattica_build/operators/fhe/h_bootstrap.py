@@ -30,11 +30,4 @@ class Bootstrap(HomOp):
         **kwargs,
     ) -> HomValue:
         """Reset active rows/cols and optionally override the output pt-scale."""
-        res = init_levels_after_bootstrap(input, hom_params)
-        return res.make_copy(
-            pt_scale=(
-                input.pt_scale
-                if self.target_output_scale is None
-                else self.target_output_scale
-            )
-        )
+        return init_levels_after_bootstrap(input, hom_params, self.target_output_scale)

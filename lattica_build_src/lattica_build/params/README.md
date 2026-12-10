@@ -103,7 +103,8 @@ unsupported precision values will fail at build time. A row holds at most 62 bit
 Many ops expose:
 - `with_modswitch`,
 - `rows_budget`,
-- and sometimes an op-level scale-up knob (often named `pt_scale`).
+- and sometimes an op-level scale-up knob (often named `pt_scale`),
+- and, on the ops that scale up a constant, `target_output_scale`.
 
 How to think about them:
 
@@ -141,6 +142,27 @@ For non-packed constants, scale-up is applied when constants are non-integer.
 
 When an op-level `pt_scale` is provided, it gives you manual control over local scale-up.
 Use this to correct or align scales across branches, but avoid values that are too small, or precision can degrade.
+
+### `target_output_scale`
+
+Every op that scales up a constant also takes `target_output_scale`: the `pt_scale` its output should have.
+The op then picks the constant's scale-up itself, `target_output_scale` × dropped primes ÷ input `pt_scale`,
+and consumes the same levels as without it.
+
+`Bootstrap` and `HomRingSwitch` take it too: their output is refreshed at that scale.
+
+The build raises `ValueError` when:
+- an op gets both `target_output_scale` and a scale-up (`pt_scale`, or `mul_scale` on `HomLinear`),
+- the op multiplies by no constant: a polynomial of degree 0, a `HomRunningSum` along another axis than the slot
+  axis, a `HomExpand` or `HomRunningSum` with no stage,
+- the target leaves a constant a scale below 2^15 (`MIN_CONSTANT_SCALE`), where it would lose precision. The op's
+  scale-up is `target_output_scale` × dropped primes ÷ input `pt_scale` with a mod switch, and `target_output_scale` ÷
+  input `pt_scale` without one, so without a mod switch the target has to be well above the input's `pt_scale`.
+  For `HomExpand` and `HomRunningSum` the scale of each mask of the last level is checked: the k-th root of that
+  scale-up, with k = `stages_per_level`.
+
+A target below the input's `pt_scale` also lowers the output's precision, whatever the constant's scale: the same
+noise weighs more at a smaller scale.
 
 ### `with_modswitch=True` and net scale preservation
 

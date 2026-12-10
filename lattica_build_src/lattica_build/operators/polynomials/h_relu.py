@@ -22,6 +22,8 @@ class HomReLU(HomOp):
         right: Upper bound of the expected input domain (currently must be 1).
         tol: Numerical tolerance forwarded to polynomial stages.
         rows_budget: Optional allowed modulus rows for internal modswitch.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            of the last polynomial stage are scaled so that the output lands on it.
     """
 
     def __init__(
@@ -32,6 +34,7 @@ class HomReLU(HomOp):
         right: float = 1.0,
         tol: float = 1e-8,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
 
@@ -40,6 +43,8 @@ class HomReLU(HomOp):
                 "The current alpha-to-zeta calibration for HomReLU "
                 "requires inputs in [-1, 1]."
             )
+
+        self.target_output_scale = target_output_scale
 
         # Convert the requested min/max accuracy into the sign accuracy
         # required by the internal comparison.
@@ -57,4 +62,6 @@ class HomReLU(HomOp):
 
     def forward(self, x: HomValue) -> HomValue:
         """Return ReLU approximation for `x`."""
+        if self.target_output_scale is not None:
+            self.h_sign.set_output_scale_for_product(x, x, self.target_output_scale)
         return (self.h_sign(x) + 0.5) * x
