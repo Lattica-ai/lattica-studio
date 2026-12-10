@@ -67,9 +67,6 @@ BOOT_PARAMS_PER_N_SLOTS = {
 # The most terms the level-conserving first CtS level sums. A term is one diagonal of the first CtS factor, taken once
 # per rotation of the SubSum trace in a sparse bootstrap.
 LCR_MAX_TERMS = 192
-# A key switch's noise grows with its largest digit over the special primes' product P: every digit stays this many
-# bits below the special primes it uses (a digit filled up to P costs the key switch several bits of precision).
-DIGIT_HEADROOM_BITS = 8
 
 
 @dataclass(frozen=True)
