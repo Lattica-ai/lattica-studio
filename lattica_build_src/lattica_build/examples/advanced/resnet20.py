@@ -57,13 +57,12 @@ def stem_layout() -> MuxLayout:
     return MuxLayout(*STEM_LAYOUT, SUBRING_SLOTS)
 
 
-def _normalization() -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-slot scale and shift that turn the client's raw 0-255 pixels into (x / 255 - mean) / std."""
+def _normalization(pack_image) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per-slot scale and shift that turn the client's raw 0-255 pixels, packed by pack_image, into
+    (x / 255 - mean) / std; zero off the image's slots."""
     mean, std = torch.tensor(CIFAR10_MEAN, dtype=torch.float64), torch.tensor(CIFAR10_STD, dtype=torch.float64)
-    scale = torch.zeros(STEM_CHANNELS, dtype=torch.float64)   # zero on the padded channels
-    shift = torch.zeros(STEM_CHANNELS, dtype=torch.float64)
-    scale[:3], shift[:3] = 1 / (255 * std), -mean / std
-    return stem_layout().pack_channels(scale), stem_layout().pack_channels(shift)
+    ones = torch.ones(3, 32, 32, dtype=torch.float64)
+    return pack_image(ones / (255 * std)[:, None, None]), pack_image(ones * (-mean / std)[:, None, None])
 
 
 class _ReLU(HomOp):
@@ -202,16 +201,20 @@ class Pipeline(PipelineWrapper):
         model.eval()
         return model
 
+    def build_graph(self):
+        """The homomorphic part of the pipeline: the network self._model on the packed, normalized image."""
+        return _MuxResnetGraph(self._model)
+
     def build_pipeline(self):
         self._model = self._load_model()
-        scale, shift = _normalization()
+        scale, shift = _normalization(self.pack_image)
         pipeline = HomomorphicPipeline(
             # The client normalizes the raw pixels it packed, and turns the logits into probabilities.
             client_pre=[
                 HomConstMul(dims=(SUBRING_SLOTS,)).set_data(scale),
                 HomConstAdd(dims=(SUBRING_SLOTS,)).set_data(shift),
             ],
-            hom=_MuxResnetGraph(self._model),
+            hom=self.build_graph(),
             # the FC's 1x1 output layout puts logit c at slot c
             client_post=[
                 HomSlice(dim=0, key=slice(0, N_CLASSES)),

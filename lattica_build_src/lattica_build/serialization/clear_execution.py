@@ -25,11 +25,14 @@ from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.client_ops import Clamp, Softmax
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
+from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
 from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.ml.h_mux_conv import HomMuxConv
+from lattica_build.operators.ml.h_nj_conv import HomNjConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.shape.h_reshape import HomReshape
@@ -50,7 +53,7 @@ _BUILD_LEAVES = {cls.OP_TYPE: cls for cls in (
     Bootstrap, HomModSwitch, HomRingSwitch, HomConv, HomMatMul, HomPolyEvalBase, HomPolyEvalElementwise,
     HomReshape, HomSlice, HomSqueeze, HomUnsqueeze, HomExpand, HomRotateSum,
     HomRunningSum, HomSumSlots, HomConj, HomMuxConv, HomRotateSumElementwise,
-    HomCombineRealImag, HomSplitRealImag,
+    HomCombineRealImag, HomSplitRealImag, HomFusedBootstrap, HomFusedSlotsToCoefs, HomNjConv,
 )}
 
 

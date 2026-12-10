@@ -561,7 +561,9 @@ def test_bitonic_sort_composite_example_sorts_input():
     example.verify_results(result, expected)
 
 
-def test_resnet_composite_example_matches_pretrained_model():
+@pytest.mark.parametrize("module", ["resnet20", "resnet20_nj"])
+def test_resnet_composite_example_matches_pretrained_model(module):
+    import importlib
     from lattica_build.examples.advanced import resnet20
 
     examples_data = (
@@ -577,15 +579,10 @@ def test_resnet_composite_example_matches_pretrained_model():
 
     sample_index = random.Random(0).randrange(len(batch[b"labels"]))
     raw_image, _ = resnet20.Pipeline.load_cifar_sample(sample_index)
-    reference_model = torch.hub.load(
-        "chenyaofo/pytorch-cifar-models",
-        "cifar10_resnet20",
-        pretrained=True,
-        verbose=False,
-    ).eval()
-    example = resnet20.Pipeline()
+    example = importlib.import_module(f"lattica_build.examples.advanced.{module}").Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
+    reference_model = example._model
     with torch.no_grad():
         expected_class = reference_model(
             resnet20.Pipeline.normalize(raw_image).to(torch.float32).reshape(1, 3, 32, 32)
@@ -594,7 +591,7 @@ def test_resnet_composite_example_matches_pretrained_model():
     # The client packs the raw pixels; client_pre normalizes them and client_post leaves
     # the ten class probabilities.
     result = pipeline.forward_clear(
-        resnet20.Pipeline.pack_image(raw_image),
+        example.pack_image(raw_image),
         hom_params=params,
     )
     assert result.shape[-1] == resnet20.N_CLASSES
@@ -709,3 +706,70 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     halves = HomSplitRealImag()(conv(packed))
     expected = torch.nn.functional.conv2d(maps, weight, stride=stride, padding=1)
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
+
+
+def test_nj_conv_clear_convolves_the_first_part_into_both():
+    """HomNjConv on the first half of a map's values in NjLayout gives torch's conv2d of the channels it reads, as
+    both halves of the output map's values."""
+    from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
+
+    generator = torch.Generator().manual_seed(0)
+    maps = torch.rand(4, 16, 16, generator=generator, dtype=torch.float64)
+    weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(4, generator=generator, dtype=torch.float64)
+    values = NjLayout(4, 2).pack(maps)[:1024]                # the first 2 channels
+    out = HomNjConv(2, 4, 3, phases=2).set_data(weight, bias)(values)
+    assert out.shape == (2, 1024)
+    expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=1)[0]
+    torch.testing.assert_close(NjLayout(4, 2).unpack(out.reshape(-1)), expected)
+
+
+@pytest.mark.parametrize("input_order", ["natural", "s1"])
+def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_order):
+    """Two tails, a conv and a per-channel scale, on a map whose values off the image positions hold junk: each output
+    is its tail's map, x + i y of its values, and the junk is left out."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
+
+    generator = torch.Generator().manual_seed(0)
+    layout = NjLayout(2, 2)
+    maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64)
+    weight = torch.rand(2, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    bias, scale = torch.rand(2, generator=generator, dtype=torch.float64), torch.tensor([2., -3.], dtype=torch.float64)
+    values = layout.pack(maps) + (layout.pack(torch.ones(2, 16, 16, dtype=torch.float64)) == 0) * 7.0
+    if input_order == "s1":
+        values = bit_reverse_slices(values)
+    tails = [{"kind": "conv", "out_channels": 2, "kernel": 3, "stride": 1}, {"kind": "scale"}]
+    op = HomFusedSlotsToCoefs(2, 2, tails, (7,), input_order, 2 ** 28).set_data(weight, bias, scale)
+    out = op(values.reshape(2, -1))
+    assert out.shape == (2, layout.size // 2)
+    expected = (torch.nn.functional.conv2d(maps[None], weight, bias, padding=1)[0], maps * scale[:, None, None])
+    for tail_out, tail_expected in zip(out, expected):
+        torch.testing.assert_close(layout.unpack(torch.cat((tail_out.real, tail_out.imag))), tail_expected)
+        assert torch.all(torch.cat((tail_out.real, tail_out.imag)) == layout.pack(tail_expected))
+
+
+def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
+    """The activation per channel on t = s / bound, s = D sin(2 pi m / D) / (2 pi) for each value m: with a stride-2
+    conv as the tail, the output is the conv of the activation's map; without tails, the activation's values in S1
+    order."""
+    from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+    from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
+
+    generator = torch.Generator().manual_seed(0)
+    layout, bound, log_delta = NjLayout(2, 2), 1.5, 3
+    maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64) * 2 - 1
+    values = layout.pack(maps)
+    coefficient_encoded = torch.complex(*values.reshape(2, -1))
+    activation = torch.tensor([[0., 1., 0.], [0., 0., 1.]], dtype=torch.float64)    # t and 2 t**2 - 1
+    t = 8 * torch.sin(2 * torch.pi * maps / 8) / (2 * torch.pi) / bound
+    activated = torch.stack((t[0], 2 * t[1] ** 2 - 1))
+    weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(4, generator=generator, dtype=torch.float64)
+    tails = [{"kind": "conv", "out_channels": 4, "kernel": 3, "stride": 2}]
+    out = HomFusedBootstrap(2, 2, tails, (4, 3), bound, log_delta).set_data(activation, weight, bias)(
+        coefficient_encoded)
+    expected = torch.nn.functional.conv2d(activated[None], weight, bias, stride=2, padding=1)[0]
+    torch.testing.assert_close(NjLayout(4, 1).unpack(torch.cat((out.real, out.imag))), expected)
+    out = HomFusedBootstrap(2, 2, [], (4, 3), bound, log_delta).set_data(activation)(coefficient_encoded)
+    torch.testing.assert_close(out, bit_reverse_slices(layout.pack(activated)))

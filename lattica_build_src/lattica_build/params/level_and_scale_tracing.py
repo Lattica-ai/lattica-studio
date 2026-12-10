@@ -81,10 +81,10 @@ class ModulusChain():
         if params.num_init_rows is not None:
             # num_init_rows counts from the bottom of the chain: the last pipeline rows
             active_rows = active_rows[len(active_rows) - params.num_init_rows:]
-        if params.boot_params.slim_boot:
+        if params.boot_params.slim_boot or params.input_holds_stc_rows:
             active_rows += self.section_rows["boot_stc"]
         active_rows += self.section_rows["boot_base"]
-        return active_rows
+        return sorted(active_rows)   # in chain order: the StC rows of a CtS-first chain come before the pipeline's
 
 
 def init_active_rows_cols(hom_params):
@@ -261,7 +261,5 @@ def init_levels_after_bootstrap(input, hom_params):
     if hom_params.slim_boot:
         rows += mod_chain.section_rows["boot_stc"]
     rows += mod_chain.section_rows["boot_base"]
-    return input.make_copy(
-        active_rows=mod_chain.full_active_rows[rows].tolist(),
-        active_cols=mod_chain.full_active_cols[rows].tolist()
-    )
+    return input.make_copy(active_rows=mod_chain.full_active_rows[rows].tolist(),
+                           active_cols=mod_chain.full_active_cols[rows].tolist())

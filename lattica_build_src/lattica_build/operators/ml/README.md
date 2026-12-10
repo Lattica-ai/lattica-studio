@@ -14,10 +14,11 @@ This folder contains model-oriented operators used to build encrypted inference 
 | `HomConvBnFused` | pre-fuses Conv+BatchNorm tensors, then runs one conv op |
 | `HomMuxConv` | convolution on the multiplexed packing (`OP_TYPE = HomOpType.MuxConv`) |
 | `HomMuxConvBnFused` | `HomMuxConv` with a BatchNorm folded into its weight and bias in `set_data` |
+| `HomNjConv` | convolution from one ciphertext of an `NjLayout` map's values to two (`OP_TYPE = HomOpType.NjConv`) |
 
 ## Base vs composite in this folder
 
-- Base ops map directly to backend op types (`HomConv`, `HomMuxConv`, `HomMatMul`).
+- Base ops map directly to backend op types (`HomConv`, `HomMuxConv`, `HomNjConv`, `HomMatMul`).
 - Composite ops are graphs built from base ops (`HomLinear`, `HomBatchNorm`).
 - `HomAvgPool` and `HomConvBnFused` both execute as a single `HomConv` backend op after parameter setup.
 
@@ -32,6 +33,9 @@ This folder contains model-oriented operators used to build encrypted inference 
 - `keep_gap=True` (square stride, `C_out = stride * C_in`): a strided `HomMuxConv` keeps the gap its stride opens
   instead of compacting the output. Far fewer rotations, but the map keeps the input's period, which slows the
   `n_slots`-dependent ops after it.
+- `HomNjConv` takes the first `n_slots` values of a map in `NjLayout` (natural order) and returns the output map's
+  `2 n_slots` values as `(2, n_slots)`. `NjLayout` keeps a `(C, 8p, 8p)` map as `C p**2` slices of 128 values, one
+  8 x 8 sub-image each, the layout `HomFusedBootstrap` and `HomFusedSlotsToCoefs` work on.
 
 ## Parameterization notes
 
