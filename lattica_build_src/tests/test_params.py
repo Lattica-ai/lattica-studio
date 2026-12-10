@@ -1,4 +1,5 @@
 import json
+import math
 
 import numpy as np
 import pytest
@@ -91,6 +92,26 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert d["boot_lcr_first_cts"] == lcr
     back = HomParams.from_dict({**d, "bootstrapping": True})
     assert back.boot_params.lcr_first_cts == lcr
+
+
+def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
+    """The REAL 2**15-slot level-conserving chain: the three double angles drop the primes of EvalMod's last two
+    words (7 rows for 8 levels), and every row's modulus stays below 2**62 (WORD_LIMIT_BITS), the double angles' and
+    the StC's two-prime 62-bit words included."""
+    boot = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=2 ** 16, special_bits=9 * 61)
+    params = HomParams(n=2 ** 16, full_q_list_precision=((60, 30),) * 5, pt_scale=2 ** 30, num_special_primes=9)
+    params.boot_params = boot
+    chain = ModulusChain(params)
+    assert len(chain.section_rows["boot_eval"]) == 7
+    assert all(math.prod(primes) < 2 ** 62 for primes in chain.factors_per_row)
+    assert all(math.prod(chain.factors_per_row[row]) > 2 ** 61.9 for row in chain.section_rows["boot_stc"])
+
+
+def test_a_chain_row_wider_than_the_word_limit_is_refused():
+    """A 63-bit row, two primes just above 2**31 and 2**32, has a modulus above the kernels' limit of 2**62."""
+    params = HomParams(n=2 ** 14, full_q_list_precision=((63, 32),), pt_scale=2 ** 30, num_special_primes=1)
+    with pytest.raises(ValueError, match="at most 62 bits"):
+        ModulusChain(params)
 
 
 @pytest.mark.parametrize("slim_boot, q_list", [
