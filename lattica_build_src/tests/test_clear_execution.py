@@ -708,20 +708,22 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
 
 
-def test_nj_conv_clear_convolves_the_first_part_into_both():
-    """HomNjConv on the first half of a map's values in NjLayout gives torch's conv2d of the channels it reads, as
-    both halves of the output map's values."""
+@pytest.mark.parametrize("dense", [False, True])
+def test_nj_conv_clear_convolves_the_first_channels_into_the_whole_map(dense):
+    """HomNjConv on the first n_slots values of a map in NjLayout gives torch's conv2d of the channels it reads, as
+    the output map's values: both halves of a padded map, or a dense map's n_slots values."""
     from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
 
     generator = torch.Generator().manual_seed(0)
+    layout = NjLayout(4, 2, dense)
+    n_slots = layout.slots_shape[-1]
     maps = torch.rand(4, 16, 16, generator=generator, dtype=torch.float64)
     weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(4, generator=generator, dtype=torch.float64)
-    values = NjLayout(4, 2).pack(maps)[:1024]                # the first 2 channels
-    out = HomNjConv(2, 4, 3, phases=2).set_data(weight, bias)(values)
-    assert out.shape == (2, 1024)
+    out = HomNjConv(2, 4, 3, 2, dense).set_data(weight, bias)(layout.pack(maps)[:n_slots])
+    assert out.shape == layout.slots_shape
     expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=1)[0]
-    torch.testing.assert_close(NjLayout(4, 2).unpack(out.reshape(-1)), expected)
+    torch.testing.assert_close(layout.unpack(out.reshape(-1)), expected)
 
 
 @pytest.mark.parametrize("input_order", ["natural", "s1"])
@@ -773,3 +775,42 @@ def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     torch.testing.assert_close(NjLayout(4, 1).unpack(torch.cat((out.real, out.imag))), expected)
     out = HomFusedBootstrap(2, 2, [], (4, 3), bound, log_delta).set_data(activation)(coefficient_encoded)
     torch.testing.assert_close(out, bit_reverse_slices(layout.pack(activated)))
+
+
+def test_fused_bootstrap_clear_reads_a_dense_map_inside_its_slices():
+    """A dense map with junk in the guard. A stride-1 conv tail reads, for each kernel tap, the coefficient at the
+    tap's row and column offsets inside the slice of the tap's phases, and zero outside the slice. With padded_tails,
+    a stride-2 conv tail is torch's zero-padded conv2d, in the padded layout."""
+    from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+    from lattica_build.operators.ml.h_nj_conv import SLICE, SUB, NjLayout
+
+    generator = torch.Generator().manual_seed(0)
+    layout, bound, log_delta = NjLayout(1, 4, dense=True), 1.5, 3
+    maps = torch.rand(1, 32, 32, generator=generator, dtype=torch.float64) * 2 - 1
+    values = layout.pack(maps)
+    coefficient_encoded = torch.complex(values, torch.rand(values.shape, generator=generator, dtype=torch.float64))
+    activation = torch.tensor([[0., 1.]], dtype=torch.float64)                       # t
+    activated = 8 * torch.sin(2 * torch.pi * maps / 8) / (2 * torch.pi) / bound
+    weight = torch.rand(2, 1, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(2, generator=generator, dtype=torch.float64)
+
+    tails = [{"kind": "conv", "out_channels": 1, "kernel": 3, "stride": 1}]
+    out = HomFusedBootstrap(1, 4, tails, (4, 3), bound, log_delta, dense=True).set_data(
+        activation, weight[:1], bias[:1])(coefficient_encoded)
+    assert torch.all(out.imag == 0)
+    y, x = torch.meshgrid(torch.arange(32), torch.arange(32), indexing="ij")
+    packed = layout.pack(activated)
+    expected = torch.full((32, 32), bias[0].item(), dtype=torch.float64)
+    for dy, dx in itertools.product(range(-1, 2), repeat=2):
+        slice_index = ((y + dy) % 2) * 4 + (x + dx) % 4
+        coefficient = ((y + dy) // 2) * SUB + (x + dx) // 4
+        inside = (coefficient >= 0) & (coefficient < SLICE)
+        read = packed[slice_index * SLICE + coefficient.clamp(0, SLICE - 1)]
+        expected += weight[0, 0, dy + 1, dx + 1] * inside * read
+    torch.testing.assert_close(layout.unpack(out.real)[0], expected)
+
+    tails = [{"kind": "conv", "out_channels": 2, "kernel": 3, "stride": 2}]
+    out = HomFusedBootstrap(1, 4, tails, (4, 3), bound, log_delta, dense=True, padded_tails=True).set_data(
+        activation, weight, bias)(coefficient_encoded)
+    expected = torch.nn.functional.conv2d(activated[None], weight, bias, stride=2, padding=1)[0]
+    torch.testing.assert_close(NjLayout(2, 2).unpack(torch.cat((out.real, out.imag))), expected)

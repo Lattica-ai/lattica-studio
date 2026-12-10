@@ -28,8 +28,10 @@ PT_SCALE = 2 ** 26
 Q_LIST_PRECISION = ((52, 26),)
 # 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
 N_SPECIAL_PRIMES = 5
-# The maps of layers 1, 2 and 3 (32 x 32, 16 x 16 and 8 x 8)
-LAYOUTS = {1: NjLayout(16, 4), 2: NjLayout(32, 2), 3: NjLayout(64, 1)}
+# The maps of layers 1, 2 and 3 (32 x 32, 16 x 16 and 8 x 8). Layer 1's is dense, half the values of a padded one: its
+# 3 x 3 convolutions read, past a row's end, a pixel of another row in place of a zero. The graph runs on the
+# transposed image with transposed kernels, which gives the same logits and puts those reads on the columns' ends.
+LAYOUTS = {1: NjLayout(16, 4, dense=True), 2: NjLayout(32, 2), 3: NjLayout(64, 1)}
 S1_LEVELS = (4, 3)
 # Per ReLU position ("stem", "L{layer}B{block}r{1|2}") and per channel c: the scale delta_c = 1 / (the channel's largest
 # |y| on the 45,000 CIFAR-10 training images that are not held out), which the conv before the ReLU folds in, and the
@@ -54,8 +56,8 @@ MESSAGE_SCALE = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - FOLDED["log_delta"]
 def _conv(conv, bn, delta_out, delta_in):
     """A conv as a tail, and its weight and bias with its batch norm folded in, from delta_in times its input map to
     delta_out times its output, one delta per channel: the units the ReLUs work in."""
-    weight, mean, var, gamma, beta = (t.detach().double() for t in (conv.weight, bn.running_mean, bn.running_var,
-                                                                     bn.weight, bn.bias))
+    weight, mean, var, gamma, beta = (t.detach().double() for t in (conv.weight.transpose(-1, -2), bn.running_mean,
+                                                                     bn.running_var, bn.weight, bn.bias))
     weight, bias = HomConvBase._fold_batch_norm(weight, None, mean, var, gamma, beta, bn.eps, delta_out)
     tail = {"kind": "conv", "out_channels": conv.out_channels, "kernel": conv.kernel_size[0], "stride": conv.stride[0]}
     return tail, [weight / delta_in[None, :, None, None], bias]
@@ -77,8 +79,11 @@ def _relu_bootstrap(layer, name, tails, data):
     """The bootstrap of the ReLU at position `name` of a layer-`layer` map, its folded polynomial per channel, with
     these tails."""
     layout = LAYOUTS[layer]
+    # layer 2's convolutions read layer 1's last map in the padded layout
+    padded_tails = layout.dense and any(tail.get("stride") == 2 for tail in tails)
     return HomFusedBootstrap(layout.channels, layout.phases, tails, S1_LEVELS, FOLDED["s_max"], FOLDED["log_delta"],
-                             MESSAGE_SCALE if tails else None).set_data(torch.tensor(FOLDED[name]), *data)
+                             MESSAGE_SCALE if tails else None, layout.dense,
+                             padded_tails).set_data(torch.tensor(FOLDED[name]), *data)
 
 
 class _NjStem(HomOp):
@@ -89,16 +94,17 @@ class _NjStem(HomOp):
         super().__init__()
         layout = LAYOUTS[1]
         delta = DELTA_INITIAL
-        self.conv = HomNjConv(3, layout.channels, 3, layout.phases).set_data(
+        self.conv = HomNjConv(3, layout.channels, 3, layout.phases, layout.dense).set_data(
             *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
         coefs[:, ::2] = torch.tensor(RELU["stem"]["coefs"], dtype=torch.float64) / 2
         coefs[:, 1] += 0.5
-        values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1).reshape(2, -1, 15)
+        values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1)
+        values = values.reshape(*layout.slots_shape, 15)
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
         tails, data = _block_input_tails(1, 1, first_block, delta)
         self.slots_to_coefs = HomFusedSlotsToCoefs(layout.channels, layout.phases, tails, (7,), "natural",
-                                                   MESSAGE_SCALE).set_data(*data)
+                                                   MESSAGE_SCALE, layout.dense).set_data(*data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.slots_to_coefs(self.relu(self.conv(x)))
@@ -168,8 +174,8 @@ class Pipeline(resnet20.Pipeline):
 
     @staticmethod
     def pack_image(image):
-        """An RGB (3, 32, 32) image as the slot vector the client encrypts: the first half of its values in LAYOUTS[1]
-        (channels zero-padded), which holds its 3 channels, in natural order."""
+        """An RGB (3, 32, 32) image as the slot vector the client encrypts: its transpose's values in LAYOUTS[1]
+        (channels zero-padded), in natural order."""
         layout = LAYOUTS[1]
-        padded = torch.nn.functional.pad(image, (0, 0, 0, 0, 0, layout.channels - image.shape[0]))
-        return layout.pack(padded)[:layout.size // 2]
+        padded = torch.nn.functional.pad(image.transpose(-1, -2), (0, 0, 0, 0, 0, layout.channels - image.shape[0]))
+        return layout.pack(padded)

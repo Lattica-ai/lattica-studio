@@ -13,24 +13,26 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
 class HomFusedBootstrap(HomFusedSlotsToCoefs):
-    """A complex bootstrap of a coefficient-encoded map, with an activation and the next linear layers inside.
+    """A bootstrap of a coefficient-encoded map, with an activation and the next linear layers inside: complex for a
+    padded map, of the real parts for a dense one.
 
     ModRaise, CoefsToSlots and EvalMod put the map's values in slots. EvalMod returns s = D sin(2 pi m / D) / (2 pi) for
     a value m, D = 2**log_delta, and the activation evaluates a Chebyshev series per channel on
     t = s / activation_bound, so its coefficients must take the inverse sine. Then HomFusedSlotsToCoefs's S1 and tails
     run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
-    returns the activation's values instead: (2 n_slots,) in S1 order, which needs 2 n_slots <= internal_n.
+    returns the activation's values instead, all the map's in S1 order as one value, which must fit the ring's slots.
 
-    Input: a coefficient-encoded map in NjLayout(in_channels, in_phases), (n_slots,) for its 2 n_slots values (in the
-    clear, x + i y as HomFusedSlotsToCoefs outputs it). data: the activation [in_channels, degree + 1], lowest degree
-    first, then the tails' tensors as HomFusedSlotsToCoefs takes them. Output: as HomFusedSlotsToCoefs's.
+    Input: a coefficient-encoded map in NjLayout(in_channels, in_phases, dense), as HomFusedSlotsToCoefs outputs it:
+    (n_slots,) for a padded map's 2 n_slots values or a dense map's n_slots. data: the activation
+    [in_channels, degree + 1], lowest degree first, then the tails' tensors as HomFusedSlotsToCoefs takes them.
+    Output: as HomFusedSlotsToCoefs's.
     Levels: after EvalMod the ciphertext holds the StC rows, the pipeline's and the base word; the activation's levels,
     then (with tails) one per S1 level and one for the tails come from those rows in order. EvalMod ends at the scale
     of the activation's first prime, which the output keeps unless target_output_scale sets it.
 
     Args:
-        in_channels, in_phases: The input map's NjLayout.
-        tails: The tails, as HomFusedSlotsToCoefs's; [] for the activation's values.
+        in_channels, in_phases, dense: The input map's NjLayout.
+        tails, padded_tails: The tails, as HomFusedSlotsToCoefs's; [] for the activation's values.
         s1_levels: S1's stage counts per level, as HomFusedSlotsToCoefs's.
         activation_bound: The bound on |s| that t = s / activation_bound keeps in [-1, 1].
         log_delta: The chain's log_delta for the input's slot count: the bootstrap's headroom q0 / |m| in bits.
@@ -40,10 +42,15 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     OP_TYPE = HomOpType.FusedBootstrap
 
     def __init__(self, in_channels: int, in_phases: int, tails: list[dict], s1_levels, activation_bound: float,
-                 log_delta: int, target_output_scale: int | None = None) -> None:
+                 log_delta: int, target_output_scale: int | None = None, dense: bool = False,
+                 padded_tails: bool = False) -> None:
         super(HomFusedSlotsToCoefs, self).__init__()   # no input_order: the input is coefficient-encoded
+        if padded_tails and not dense:
+            raise ValueError("padded_tails takes a dense input")
         self.in_channels = in_channels
         self.in_phases = in_phases
+        self.dense = dense
+        self.padded_tails = padded_tails
         self.tails = tails
         self.s1_levels = tuple(s1_levels)
         self.activation_bound = activation_bound
@@ -51,10 +58,14 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         self.target_output_scale = target_output_scale
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
-        size = NjLayout(self.in_channels, self.in_phases).size
-        if input.tensor_shape != (size // 2,):
+        layout = NjLayout(self.in_channels, self.in_phases, self.dense)
+        size = layout.size
+        if input.tensor_shape != layout.slots_shape[-1:]:
             raise ValueError(f"HomFusedBootstrap takes the {size} values of its input map coefficient-encoded, as "
-                             f"({size // 2},); got {input.tensor_shape}")
+                             f"{layout.slots_shape[-1:]}; got {input.tensor_shape}")
+        if self.padded_tails and size != internal_n:
+            raise ValueError(f"padded_tails takes a map that fills the ring's {internal_n} slots; this one has {size} "
+                             f"values")
         if self.tails:
             return self._tails_output(input)
         if size > internal_n:
@@ -75,9 +86,10 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
 
     def forward_clear(self, input):
         activation, *tails_data = self._data()
-        layout = NjLayout(self.in_channels, self.in_phases)
+        layout = NjLayout(self.in_channels, self.in_phases, self.dense)
         d = 2.0 ** self.log_delta
-        s = d * torch.sin(2 * math.pi * torch.cat((input.real, input.imag)) / d) / (2 * math.pi)
+        values = input.real if self.dense else torch.cat((input.real, input.imag))
+        s = d * torch.sin(2 * math.pi * values / d) / (2 * math.pi)
         polynomials = HomPolyEvalElementwise(dims=(self.in_channels, 1, 1, activation.shape[-1])).set_data(activation)
         x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
         if not self.tails:

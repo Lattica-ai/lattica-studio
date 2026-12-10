@@ -11,8 +11,8 @@ from lattica_build.params.level_and_scale_tracing import infer_optional_modswitc
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 SLICE = 128        # values per slice
-SUB = 8            # a slice holds an SUB x SUB sub-image
-ROW = SUB + 1      # the coefficient distance between two rows of the sub-image
+SUB = 8            # pixels in a row of a slice's sub-image
+ROW = SUB + 1      # the coefficient distance between two rows of the sub-image in the padded layout
 # BITREV[k]: k with its log2(SLICE) bits reversed
 BITREV = torch.tensor([int(f"{k:0{SLICE.bit_length() - 1}b}"[::-1], 2) for k in range(SLICE)])
 
@@ -25,27 +25,42 @@ def bit_reverse_slices(values: torch.Tensor) -> torch.Tensor:
 
 @dataclass(frozen=True)
 class NjLayout:
-    """A (C, 8 p, 8 p) map as C p**2 slices of SLICE values, p = phases. Slice (c p + a) p + b holds the sub-image
-    X[c, p i + a, p j + b] (i, j < 8) at coefficient i * ROW + j, and zeros at the other coefficients: a zero after
-    each row of 8, then a zero tail. A 3 x 3 convolution reads a sub-image one row or column beyond its edges, which
-    lands on these zeros: the convolution's zero padding.
+    """A (C, 8 p, 8 p) map as slices of SLICE values, p = phases, padded or dense.
+
+    Padded: C p**2 slices. Slice (c p + a) p + b holds the sub-image X[c, p i + a, p j + b] (i, j < 8) at coefficient
+    i * ROW + j, and zeros at the other coefficients: a zero after each row of 8, then a zero tail. A 3 x 3
+    convolution reads a sub-image one row or column beyond its edges, which lands on these zeros: the convolution's
+    zero padding. The map's values fill a ciphertext's slots twice, as x + i y.
+
+    Dense (p even): C p**2 / 2 slices, with p / 2 phases along y. Slice (c p / 2 + a) p + b holds the sub-image
+    X[c, (p / 2) i + a, p j + b] (i < 16, j < 8) at coefficient 8 i + j: every coefficient is a pixel, and the map's
+    values fill the real parts of a ciphertext's slots. A 3 x 3 convolution's read past a row's end lands on the
+    first pixel p / 2 rows down, and a read before a row's start on the last pixel p / 2 rows up; a read above or
+    below the image is zero.
 
     The values are in natural order: coefficient k of slice s at position s * SLICE + k. A bootstrap holds them in S1
     order, bit_reverse_slices of the natural order."""
 
     channels: int
     phases: int
+    dense: bool = False
 
     @property
     def size(self) -> int:
-        return self.channels * self.phases ** 2 * SLICE
+        return self.channels * self.phases ** 2 * SLICE // (2 if self.dense else 1)
+
+    @property
+    def slots_shape(self) -> tuple[int, ...]:
+        """The shape of the map's values as ciphertexts hold them: x and y for a padded map, one for a dense one."""
+        return (self.size,) if self.dense else (2, self.size // 2)
 
     def slot_map(self) -> torch.Tensor:
         """[C, 8 p, 8 p] position of each map entry."""
         p, side = self.phases, SUB * self.phases
+        py, row_step = (p // 2, SUB) if self.dense else (p, ROW)
         channel, row, column = torch.meshgrid(torch.arange(self.channels), torch.arange(side), torch.arange(side),
                                               indexing="ij")
-        return ((channel * p + row % p) * p + column % p) * SLICE + (row // p) * ROW + column // p
+        return ((channel * py + row % py) * p + column % p) * SLICE + (row // py) * row_step + column // p
 
     def pack(self, x: torch.Tensor) -> torch.Tensor:
         """Maps [..., C, 8 p, 8 p] -> values [..., size], zero off the image positions."""
@@ -65,38 +80,40 @@ class NjLayout:
 
 
 class HomNjConv(HomOp):
-    """A convolution with zero padding kernel // 2 and stride 1 between two maps in NjLayout of `phases` phases, from
-    one ciphertext of n_slots values to two.
+    """A convolution with zero padding kernel // 2 and stride 1 between two maps in NjLayout(., phases, dense), from
+    one ciphertext of n_slots values to the output map's.
 
-    Input: the first n_slots values (natural order) of a map in NjLayout, which hold its first
-    n_slots / (phases**2 SLICE) channels; the conv reads the first in_channels of them. Output: the out_channels-channel
-    map's 2 n_slots values (natural order) as two parts, (2, n_slots). An output position off the image is zero.
+    Input: the first n_slots values (natural order) of a map in the layout, which hold its first channels; the conv
+    reads the first in_channels of them. Output: the out_channels-channel map's values (natural order) in its
+    layout's slots_shape: two parts (2, n_slots) for a padded layout, (n_slots,) for a dense one. An output position
+    off the image is zero.
     data: weight [out_channels, in_channels, kernel, kernel] and bias [out_channels]. One level; the scale is kept.
 
     Args:
         in_channels: Channels the conv reads.
-        out_channels: Channels of the output map, out_channels * phases**2 * SLICE = 2 n_slots values.
+        out_channels: Channels of the output map.
         kernel: Kernel size.
-        phases: The maps' phase count p (8 p x 8 p maps).
+        phases, dense: The maps' NjLayout.
     """
 
     OP_TYPE = HomOpType.NjConv
 
-    def __init__(self, in_channels: int, out_channels: int, kernel: int, phases: int) -> None:
+    def __init__(self, in_channels: int, out_channels: int, kernel: int, phases: int, dense: bool = False) -> None:
         super().__init__()
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.kernel = kernel
         self.phases = phases
+        self.dense = dense
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
-        if input.tensor_shape != (n_slots,) or NjLayout(self.out_channels, self.phases).size != 2 * n_slots \
-                or NjLayout(self.in_channels, self.phases).size > n_slots:
+        shape = NjLayout(self.out_channels, self.phases, self.dense).slots_shape
+        if input.tensor_shape != (n_slots,) or shape[-1] != n_slots \
+                or NjLayout(self.in_channels, self.phases, self.dense).size > n_slots:
             raise ValueError(f"HomNjConv maps {self.in_channels} channels of {n_slots} values to {self.out_channels} "
-                             f"channels of 2 * {n_slots} values at {self.phases} phases; the input is "
-                             f"{input.tensor_shape}")
-        return input.make_copy(tensor_shape=(2, n_slots), n_axis=1)
+                             f"channels of {shape} values at {self.phases} phases; the input is {input.tensor_shape}")
+        return input.make_copy(tensor_shape=shape, n_axis=len(shape) - 1)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         return infer_optional_modswitch(hom_params, input, with_modswitch=True, rows_budget=None, op_scale_up=None)
@@ -104,6 +121,7 @@ class HomNjConv(HomOp):
     def forward_clear(self, input):
         weight, bias = (tensor.to(input) for tensor in self._require_clear_data())
         n_slots = input.shape[-1]
-        x = NjLayout(n_slots // (self.phases ** 2 * SLICE), self.phases).unpack(input)[:self.in_channels]
+        out = NjLayout(self.out_channels, self.phases, self.dense)
+        x = NjLayout(n_slots * self.out_channels // out.size, self.phases, self.dense).unpack(input)[:self.in_channels]
         y = functional.conv2d(x[None], weight, bias, padding=self.kernel // 2)[0]
-        return NjLayout(self.out_channels, self.phases).pack(y).reshape(2, n_slots)
+        return out.pack(y).reshape(out.slots_shape)
