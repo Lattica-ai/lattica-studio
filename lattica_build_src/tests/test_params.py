@@ -3,6 +3,7 @@ import math
 
 import numpy as np
 import pytest
+import torch
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
@@ -10,7 +11,9 @@ from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
+from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
+from lattica_build.operators.polynomials.h_square import HomSquare
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
 from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
@@ -39,6 +42,27 @@ def test_serialize_records_the_consumption_order_with_row_budgets():
     assert params.consumption_order[:2] == (3, 4)
     assert set(params.consumption_order) == {0, 1, 2, 3, 4}
     assert HomParams.from_dict(params.to_dict()).consumption_order == params.consumption_order
+
+
+@pytest.mark.parametrize('with_modswitch', [True, False])
+def test_mat_mul_square_traces_and_computes_as_mat_mul_then_square(with_modswitch):
+    """HomMatMul(square=True) gives the output (shape, levels, scale) and the clear result of a HomMatMul followed by
+    a HomSquare, its sums kept at their level and the optional modswitch after the square."""
+    weight = torch.rand(3, 5, dtype=torch.float64, generator=torch.Generator().manual_seed(0)) - 0.5
+    x = torch.rand(16, 1, 5, dtype=torch.float64, generator=torch.Generator().manual_seed(1))
+
+    def traced(hom):
+        params = HomParams(n=2 ** 9, full_q_list_precision=((60,),) * 4, pt_scale=2 ** 30, num_special_primes=1,
+                           n_slots=16)
+        pipeline = HomomorphicPipeline(hom=hom, input_shape=tuple(x.shape), n_axis=0)
+        output = json.loads(pipeline.serialize(params)[0])['pipeline_sections']['hom']['body_output']
+        return {k: v for k, v in output.items() if k != 'id'}, pipeline.forward_clear(x, hom_params=params)
+
+    fused = traced(SequentialHomOp(HomMatMul((3, 5), with_modswitch=with_modswitch, square=True).set_data(weight)))
+    unfused = traced(SequentialHomOp(HomMatMul((3, 5), with_modswitch=False).set_data(weight),
+                                     HomSquare(with_modswitch=with_modswitch)))
+    assert fused[0] == unfused[0]
+    torch.testing.assert_close(fused[1], unfused[1])
 
 
 class _KeptSumTimesCustom(HomOp):
