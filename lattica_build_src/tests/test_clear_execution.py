@@ -261,6 +261,13 @@ def test_polynomial_elementwise_takes_each_elements_own_polynomial():
     torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), expected)
 
 
+def test_polynomial_elementwise_without_coefficients_fails_to_build():
+    pipeline = HomomorphicPipeline(hom=HomPolyEvalElementwise(dims=(2, 1, 3)), input_shape=(2, 3))
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    with pytest.raises(ValueError, match="set_data"):
+        pipeline.serialize(params)
+
+
 @pytest.mark.parametrize("num_bins", [4, 8])
 def test_hermite_indicator_is_exact_and_flat_at_the_points(num_bins):
     op = HomHermiteIndicator(num_bins, left=0, right=2)
