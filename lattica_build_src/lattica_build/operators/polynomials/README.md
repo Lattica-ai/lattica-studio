@@ -7,7 +7,7 @@ This folder contains polynomial evaluation primitives and activation-style appro
 | Operator / Item | Description |
 | --- | --- |
 | `HomPolyEvalBase` / `HomPolyEval` | polynomial evaluation building blocks |
-| `HomPolyEvalElementwise` | one polynomial per element of the input, coefficients as the op's data |
+| `HomPolyEvalElementwise` | one polynomial per element of the input, or per position of a period along its last axis, coefficients as the op's data |
 | `HomSign` | composite sign-transition approximation |
 | `HomRelu`, `HomSquare`, threshold/indicator variants | activation-style polynomial approximations |
 | utility modules (`polynomial_evaluation_utils.py`, `remez_utils.py`) | polynomial fitting and Remez-based approximation support |

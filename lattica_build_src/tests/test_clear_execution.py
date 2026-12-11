@@ -261,6 +261,21 @@ def test_polynomial_elementwise_takes_each_elements_own_polynomial():
     torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), expected)
 
 
+def test_polynomial_elementwise_repeats_a_periodic_last_axis():
+    """With periodic, the polynomials' last axis is one period of the input's: element j of a row takes polynomial
+    j % 2, x or 2*x**2 - 1. The traced pipeline gives the same, and a period that doesn't divide the axis fails."""
+    x = torch.tensor([[0., .25, -.5, .75], [.5, 1., -1., -.25]], dtype=torch.float64)
+    op = HomPolyEvalElementwise(dims=(2, 3), periodic=True).set_data(
+        torch.tensor([[0., 1., 0.], [0., 0., 1.]], dtype=torch.float64))
+    expected = torch.where(torch.arange(4) % 2 == 0, x, 2 * x.square() - 1)
+    torch.testing.assert_close(op(x), expected)
+    pipeline = HomomorphicPipeline(hom=op, input_shape=(2, 4))
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), expected)
+    with pytest.raises(ValueError, match="divide"):
+        op(x[:, :3])
+
+
 def test_polynomial_elementwise_without_coefficients_fails_to_build():
     pipeline = HomomorphicPipeline(hom=HomPolyEvalElementwise(dims=(2, 1, 3)), input_shape=(2, 3))
     params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
