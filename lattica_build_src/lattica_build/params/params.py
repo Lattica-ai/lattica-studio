@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence, Tuple, Union
 
 from lattica_build.params.bootstrapping_params import BootstrappingParams
+from lattica_build.params.level_and_scale_tracing import ModulusChain
 
 QListNorm = Tuple[Tuple[int, ...], ...]
 QListInput = Sequence[Sequence[int]]
@@ -60,6 +61,8 @@ class HomParams:
     def __post_init__(self) -> None:
         self.boot_params = None
         self.ring_switch_params = None
+        # the modulus chain and its primes, set by serialize
+        self.mod_chain = None
         # the pipeline rows in the order the pipeline consumes them, set by serialize from the level tracing
         self.consumption_order: tuple[int, ...] | None = None
         self.full_q_list_precision = tuple(tuple(row) for row in self.full_q_list_precision)
@@ -145,6 +148,9 @@ class HomParams:
             "boot_dft_levels": self.boot_params.dft_levels if self.boot_params is not None else None,
             "boot_cts_scale": self.boot_params.cts_scale if self.boot_params is not None else None,
             "boot_lcr_first_cts": self.boot_params.lcr_first_cts if self.boot_params is not None else None,
+            # as strings, because the app's JSON parser rounds integers above 2^53
+            "factors_per_row": ([[str(p) for p in row] for row in self.mod_chain.factors_per_row]
+                                if self.mod_chain is not None else None),
         }
 
     @classmethod
@@ -157,6 +163,7 @@ class HomParams:
         boot_cts_scale = d.pop("boot_cts_scale", None)
         boot_lcr_first_cts = d.pop("boot_lcr_first_cts", False)
         consumption_order = d.pop("consumption_order", None)
+        factors_per_row = d.pop("factors_per_row", None)
 
         if "g_base_bits" in d:
             if d["decomposition_type"]==DecompositionType.BV:
@@ -170,6 +177,8 @@ class HomParams:
             params.boot_params = BootstrappingParams(
                 params.real_boot, params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
                 lcr_first_cts=boot_lcr_first_cts)
+        if factors_per_row is not None:
+            params.mod_chain = ModulusChain(params, factors_per_row)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
         params.consumption_order = consumption_order
