@@ -580,7 +580,8 @@ def test_bitonic_sort_composite_example_sorts_input():
 # resnet20_nj's class probabilities
 @pytest.mark.parametrize("module, pretrained", [("resnet20", "resnet20"), ("resnet20_nj", "resnet20_nj"),
                                                 ("resnet20_nj_trained_relu", "resnet20_nj"),
-                                                ("resnet20_nj_retrained", "resnet20_nj")])
+                                                ("resnet20_nj_retrained", "resnet20_nj"),
+                                                ("cifar10_w3wrs", "cifar10_w3wrs")])
 def test_resnet_composite_example_matches_pretrained_model(module, pretrained):
     import importlib
     from lattica_build.examples.advanced import resnet20
