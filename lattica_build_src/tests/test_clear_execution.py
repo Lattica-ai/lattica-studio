@@ -728,21 +728,26 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
 
 
 @pytest.mark.parametrize("dense", [False, True])
-def test_nj_conv_clear_convolves_the_first_channels_into_the_whole_map(dense):
+@pytest.mark.parametrize("stride", [1, 2])
+def test_nj_conv_clear_convolves_the_first_channels_into_the_whole_map(dense, stride):
     """HomNjConv on the first n_slots values of a map in NjLayout gives torch's conv2d of the channels it reads, as
-    the output map's values: both halves of a padded map, or a dense map's n_slots values."""
+    the output map's values: both halves of a padded map, or a dense map's n_slots values. With stride 2 the output
+    map is at half the phases, with four times the channels."""
     from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
 
     generator = torch.Generator().manual_seed(0)
-    layout = NjLayout(4, 2, dense)
+    phases = 2 * stride
+    layout, out_layout = NjLayout(4, phases, dense), NjLayout(4 * stride ** 2, phases // stride, dense)
     n_slots = layout.slots_shape[-1]
-    maps = torch.rand(4, 16, 16, generator=generator, dtype=torch.float64)
-    weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
-    bias = torch.rand(4, generator=generator, dtype=torch.float64)
-    out = HomNjConv(2, 4, 3, 2, dense).set_data(weight, bias)(layout.pack(maps)[:n_slots])
-    assert out.shape == layout.slots_shape
-    expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=1)[0]
-    torch.testing.assert_close(layout.unpack(out.reshape(-1)), expected)
+    side = 8 * phases
+    maps = torch.rand(4, side, side, generator=generator, dtype=torch.float64)
+    weight = torch.rand(out_layout.channels, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(out_layout.channels, generator=generator, dtype=torch.float64)
+    out = HomNjConv(2, out_layout.channels, 3, phases, dense, stride).set_data(weight, bias)(
+        layout.pack(maps)[:n_slots])
+    assert out.shape == out_layout.slots_shape
+    expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, stride=stride, padding=1)[0]
+    torch.testing.assert_close(out_layout.unpack(out.reshape(-1)), expected)
 
 
 @pytest.mark.parametrize("input_order", ["natural", "s1"])
@@ -768,6 +773,24 @@ def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_or
     for tail_out, tail_expected in zip(out, expected):
         torch.testing.assert_close(layout.unpack(torch.cat((tail_out.real, tail_out.imag))), tail_expected)
         assert torch.all(torch.cat((tail_out.real, tail_out.imag)) == layout.pack(tail_expected))
+
+
+def test_fused_slots_to_coefs_clear_reads_a_natural_order_dense_map_in_the_padded_layout():
+    """A dense map in natural order with padded tails: a stride-2 conv tail is torch's zero-padded conv2d, in the
+    padded layout."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import NjLayout
+
+    generator = torch.Generator().manual_seed(0)
+    layout = NjLayout(1, 4, dense=True)
+    maps = torch.rand(1, 32, 32, generator=generator, dtype=torch.float64) * 2 - 1
+    weight = torch.rand(2, 1, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(2, generator=generator, dtype=torch.float64)
+    tails = [{"kind": "conv", "out_channels": 2, "kernel": 3, "stride": 2}]
+    out = HomFusedSlotsToCoefs(1, 4, tails, (4, 3), "natural", 2 ** 28, dense=True, padded_tails=True).set_data(
+        weight, bias)(layout.pack(maps))
+    expected = torch.nn.functional.conv2d(maps[None], weight, bias, stride=2, padding=1)[0]
+    torch.testing.assert_close(NjLayout(2, 2).unpack(torch.cat((out.real, out.imag))), expected)
 
 
 def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():

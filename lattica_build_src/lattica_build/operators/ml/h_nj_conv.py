@@ -80,8 +80,8 @@ class NjLayout:
 
 
 class HomNjConv(HomOp):
-    """A convolution with zero padding kernel // 2 and stride 1 between two maps in NjLayout(., phases, dense), from
-    one ciphertext of n_slots values to the output map's.
+    """A convolution with zero padding kernel // 2 and the given stride from a map in NjLayout(., phases, dense) to one
+    in NjLayout(., phases // stride, dense), from one ciphertext of n_slots values to the output map's.
 
     Input: the first n_slots values (natural order) of a map in the layout, which hold its first channels; the conv
     reads the first in_channels of them. Output: the out_channels-channel map's values (natural order) in its
@@ -93,22 +93,25 @@ class HomNjConv(HomOp):
         in_channels: Channels the conv reads.
         out_channels: Channels of the output map.
         kernel: Kernel size.
-        phases, dense: The maps' NjLayout.
+        phases, dense: The input map's NjLayout.
+        stride: The conv's stride.
     """
 
     OP_TYPE = HomOpType.NjConv
 
-    def __init__(self, in_channels: int, out_channels: int, kernel: int, phases: int, dense: bool = False) -> None:
+    def __init__(self, in_channels: int, out_channels: int, kernel: int, phases: int, dense: bool = False,
+                 stride: int = 1) -> None:
         super().__init__()
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.kernel = kernel
         self.phases = phases
         self.dense = dense
+        self.stride = stride
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
-        shape = NjLayout(self.out_channels, self.phases, self.dense).slots_shape
+        shape = NjLayout(self.out_channels, self.phases // self.stride, self.dense).slots_shape
         if input.tensor_shape != (n_slots,) or shape[-1] != n_slots \
                 or NjLayout(self.in_channels, self.phases, self.dense).size > n_slots:
             raise ValueError(f"HomNjConv maps {self.in_channels} channels of {n_slots} values to {self.out_channels} "
@@ -121,7 +124,8 @@ class HomNjConv(HomOp):
     def forward_clear(self, input):
         weight, bias = (tensor.to(input) for tensor in self._require_clear_data())
         n_slots = input.shape[-1]
-        out = NjLayout(self.out_channels, self.phases, self.dense)
-        x = NjLayout(n_slots * self.out_channels // out.size, self.phases, self.dense).unpack(input)[:self.in_channels]
-        y = functional.conv2d(x[None], weight, bias, padding=self.kernel // 2)[0]
+        out = NjLayout(self.out_channels, self.phases // self.stride, self.dense)
+        channels = n_slots // NjLayout(1, self.phases, self.dense).size
+        x = NjLayout(channels, self.phases, self.dense).unpack(input)[:self.in_channels]
+        y = functional.conv2d(x[None], weight, bias, stride=self.stride, padding=self.kernel // 2)[0]
         return out.pack(y).reshape(out.slots_shape)

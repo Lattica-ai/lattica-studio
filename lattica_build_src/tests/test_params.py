@@ -146,6 +146,19 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     assert back.num_special_primes == 5
 
 
+def test_fresh_input_holds_the_last_eval_mod_rows_it_is_given():
+    """input_eval_rows = 2: a fresh input holds EvalMod's last two rows besides the StC rows and q0."""
+    n = 2 ** 15
+    params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
+                       real_boot=False, boot_precision="nj", input_holds_stc_rows=True, input_eval_rows=2)
+    params.boot_params = BootstrappingParams.for_slot_counts(False, False, {2 ** 14}, n=n, special_bits=5 * 61,
+                                                             precision="nj")
+    chain = params.mod_chain = ModulusChain(params)
+    rows = chain.section_rows
+    expected = sorted([*rows["pipeline"], *rows["boot_stc"], *rows["boot_eval"][-2:], *rows["boot_base"]])
+    assert chain.get_init_rows(params) == expected
+
+
 @pytest.mark.parametrize("t4, levels", [("one", 2), ("several", 3)])
 def test_elementwise_quartic_with_one_t4_coefficient_takes_two_levels(t4, levels):
     """Degree-4 polynomials per element whose T_4 coefficient is one positive number for all take two levels; with

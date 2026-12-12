@@ -37,7 +37,7 @@ This folder contains model-oriented operators used to build encrypted inference 
   values: `2 n_slots` as `(2, n_slots)` for a padded map, `n_slots` as `(n_slots,)` for a dense one. `NjLayout`
   keeps a `(C, 8p, 8p)` map as slices of 128 values, the layout `HomFusedBootstrap` and `HomFusedSlotsToCoefs` work
   on: padded, `C p**2` slices of one 8 x 8 sub-image and zeros each, or dense, `C p**2 / 2` slices of one 16 x 8
-  sub-image each.
+  sub-image each. With a stride the output map is in `NjLayout(., p / stride)`.
 
 ## Parameterization notes
 

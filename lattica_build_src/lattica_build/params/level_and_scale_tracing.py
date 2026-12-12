@@ -83,6 +83,8 @@ class ModulusChain():
             active_rows = active_rows[len(active_rows) - params.num_init_rows:]
         if params.boot_params.slim_boot or params.input_holds_stc_rows:
             active_rows += self.section_rows["boot_stc"]
+        if params.input_eval_rows:
+            active_rows += self.section_rows["boot_eval"][-params.input_eval_rows:]
         active_rows += self.section_rows["boot_base"]
         return sorted(active_rows)   # in chain order: the StC rows of a CtS-first chain come before the pipeline's
 

@@ -33,8 +33,8 @@ class HomFusedSlotsToCoefs(HomOp):
         s1_levels: S1's stage counts per level, first applied first, summing to log2(SLICE).
         input_order: "natural" or "s1" (NjLayout).
         target_output_scale: The output's scale.
-        padded_tails: The tails read a dense input, which must be in S1 order and fill the ring's slots, in the padded
-            layout, which S1's first level moves it to. False: they read the map in the input's layout.
+        padded_tails: The tails read a dense input, which must fill the ring's slots, in the padded layout, which S1's
+            first level moves it to. False: they read the map in the input's layout.
     """
 
     OP_TYPE = HomOpType.FusedSlotsToCoefs
@@ -44,8 +44,8 @@ class HomFusedSlotsToCoefs(HomOp):
         super().__init__()
         if input_order not in ("natural", "s1"):
             raise ValueError(f"input_order must be 'natural' or 's1'; got {input_order!r}")
-        if padded_tails and not (dense and input_order == "s1"):
-            raise ValueError("padded_tails takes a dense input in S1 order")
+        if padded_tails and not dense:
+            raise ValueError("padded_tails takes a dense input")
         self.in_channels = in_channels
         self.in_phases = in_phases
         self.dense = dense

@@ -53,6 +53,9 @@ class HomParams:
     # Fresh input ciphertexts also hold the bootstrap's StC primes, as SLIM's do: more levels before the first
     # bootstrap, e.g. a ResNet stem without one.
     input_holds_stc_rows: bool = False
+    # Fresh input ciphertexts also hold this many of EvalMod's rows, the last ones it consumes, which the chain consumes
+    # right before the StC rows: more levels for layers before the first bootstrap.
+    input_eval_rows: int = 0
 
     @property
     def internal_n(self) -> int:
@@ -149,6 +152,7 @@ class HomParams:
             "n_slots": self.n_slots,
             "boot_precision": self.boot_precision,
             "input_holds_stc_rows": self.input_holds_stc_rows,
+            "input_eval_rows": self.input_eval_rows,
             "consumption_order": self.consumption_order,
             # the chain BootstrappingParams.for_slot_counts chose, so from_dict rebuilds it
             "boot_dft_levels": self.boot_params.dft_levels if self.boot_params is not None else None,
