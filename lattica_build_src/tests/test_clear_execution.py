@@ -646,6 +646,24 @@ def test_resnet_composite_example_matches_pretrained_model(module, pretrained):
     )
 
 
+def test_cifar10_w3wrs_batch_gathers_each_images_logits():
+    """cifar10_w3wrs_batch on 4 images: slots [16 b, 16 b + 10) of its one output hold image b's logits, which
+    cifar10_w3wrs's class probabilities on that image alone are the softmax of, and the other slots are zero."""
+    from lattica_build.examples.advanced import cifar10_w3wrs, cifar10_w3wrs_batch, resnet20
+
+    class Batch(cifar10_w3wrs_batch.Pipeline):
+        BATCH = 4
+
+    images = [resnet20.Pipeline.load_cifar_sample(i)[0] for i in range(4)]
+    batch, single = Batch(), cifar10_w3wrs.Pipeline()
+    out = batch.build_pipeline().forward_clear(torch.stack([batch.pack_image(x) for x in images]),
+                                               hom_params=batch.build_params()).reshape(4, 16)
+    pipeline, params = single.build_pipeline(), single.build_params()
+    alone = torch.stack([pipeline.forward_clear(single.pack_image(x), hom_params=params) for x in images])
+    torch.testing.assert_close(out[:, :10].softmax(-1), alone)
+    assert torch.all(out[:, 10:] == 0)
+
+
 @pytest.mark.parametrize("batch", [(), (2,), (4, 2)])
 def test_mux_conv_output_shape_keeps_a_batch(batch):
     """Axes before the slots are a batch of maps, one ciphertext each: they pass through."""
