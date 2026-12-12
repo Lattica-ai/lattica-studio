@@ -7,7 +7,7 @@ import torch
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
 from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
-from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise, infer_elementwise
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
@@ -29,7 +29,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     Output: as HomFusedSlotsToCoefs's.
     Levels: after EvalMod the ciphertext holds the StC rows, the pipeline's and the base word; the activation's levels,
     then (with tails) one per S1 level and one for the tails come from those rows in order. EvalMod ends at the scale
-    of the activation's first prime, which the output keeps unless target_output_scale sets it.
+    of the activation's first prime. The output has the activation's scale (infer_elementwise) unless
+    target_output_scale sets it.
 
     Args:
         in_channels, in_phases, dense: The input map's NjLayout.
@@ -82,10 +83,10 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         output = input.make_copy(active_rows=mod_chain.full_active_rows[rows].tolist(),
                                  active_cols=mod_chain.full_active_cols[rows].tolist(),
                                  pt_scale=mod_chain.factors_per_row[rows[0]][0])
-        num_levels = math.ceil(math.log2(self._data()[0].shape[-1]))
+        output = infer_elementwise(hom_params, output, self._data()[0], rows_budget=None)
         if self.tails:
-            num_levels += len(self.s1_levels) + 1
-        output = infer_modswitch_by_num_levels(hom_params, output, num_levels=num_levels, rows_budget=None)
+            output = infer_modswitch_by_num_levels(hom_params, output, num_levels=len(self.s1_levels) + 1,
+                                                   rows_budget=None)
         return output if self.target_output_scale is None else output.make_copy(pt_scale=self.target_output_scale)
 
     def forward_clear(self, input):

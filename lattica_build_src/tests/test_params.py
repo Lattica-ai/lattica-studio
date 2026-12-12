@@ -13,6 +13,7 @@ from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import infer_elementwise
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
 from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch, init_active_rows_cols
@@ -143,6 +144,20 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     back = HomParams.from_dict({**params.to_dict(), "bootstrapping": True})
     assert back.boot_params.q_list_precision == params.boot_params.q_list_precision
     assert back.num_special_primes == 5
+
+
+@pytest.mark.parametrize("t4, levels", [("one", 2), ("several", 3)])
+def test_elementwise_quartic_with_one_t4_coefficient_takes_two_levels(t4, levels):
+    """Degree-4 polynomials per element whose T_4 coefficient is one positive number for all take two levels; with
+    T_4 coefficients that differ, ceil(log2(5)) = 3."""
+    params = HomParams(n=2 ** 10, full_q_list_precision=((60,),) * 6, pt_scale=2 ** 30, num_special_primes=1)
+    params.mod_chain = ModulusChain(params)
+    coefs = torch.rand(4, 5, generator=torch.Generator().manual_seed(0), dtype=torch.float64)
+    coefs[:, 4] = 0.3 if t4 == "one" else torch.linspace(0.1, 0.5, 4)
+    rows, cols = init_active_rows_cols(params)
+    value = HomValue(tensor_shape=(4,), active_rows=rows, active_cols=cols, pt_scale=2 ** 30)
+    out = infer_elementwise(params, value, coefs, rows_budget=None)
+    assert sum(map(sum, cols)) - sum(map(sum, out.active_cols)) == levels
 
 
 def test_unknown_boot_precision_is_refused():

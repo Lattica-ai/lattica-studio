@@ -1,12 +1,31 @@
 """See `operators/polynomials/README.md` for usage details."""
 
+import math
+from decimal import Decimal
 from typing import Sequence
 
 import torch
 
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
+from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels, infer_optional_modswitch
 from lattica_build.serialization.hom_op_pb2 import HomOpType
+
+
+def infer_elementwise(hom_params, input: HomValue, coefs, rows_budget) -> HomValue:
+    """The level and scale of HomPolyEvalElementwise's output, for Chebyshev coefficients [..., degree + 1] on input.
+
+    Degree 4 with the same positive T_4 coefficient in every polynomial, c / 8 (c the x**4 coefficient), takes two
+    levels: the output has the scale of two squarings, each rescaled, divided by c. Any other degree takes
+    ceil(log2(degree + 1)) levels and keeps the input's scale.
+    """
+    t4 = coefs[..., 4] if coefs.shape[-1] == 5 else None
+    if t4 is None or t4.min() <= 0 or t4.min() != t4.max():
+        return infer_modswitch_by_num_levels(hom_params, input, num_levels=math.ceil(math.log2(coefs.shape[-1])),
+                                             rows_budget=rows_budget)
+    for _ in range(2):
+        input = infer_optional_modswitch(hom_params, input, True, rows_budget, op_scale_up=input.pt_scale)
+    return input.make_copy(pt_scale=Decimal(input.pt_scale) / Decimal(float(8 * t4.max())))
 
 
 class HomPolyEvalElementwise(HomPolyEvalBase):
@@ -15,7 +34,7 @@ class HomPolyEvalElementwise(HomPolyEvalBase):
     The Chebyshev coefficients are the op's data, set with `set_data`, of shape `dims`: the polynomials' shape, which
     broadcasts against the input's shape without changing it, then the degree + 1 coefficients, lowest degree first.
     Elements that share coefficients (a size-1 axis of `dims`) share the polynomial. All the polynomials have the
-    same degree, so they take the same levels as one polynomial of that degree (`HomPolyEvalBase`).
+    same degree, and take the levels `infer_elementwise` gives.
 
     Args:
         dims: Shape of the coefficient tensor: the polynomials' shape, then degree + 1.
@@ -51,6 +70,9 @@ class HomPolyEvalElementwise(HomPolyEvalBase):
             raise ValueError(f"The polynomials' shape {self.dims[:-1]} must broadcast against the input's shape "
                              f"{tuple(input.tensor_shape)} without changing it")
         return input
+
+    def _infer_polynomial(self, hom_params, input: HomValue) -> HomValue:
+        return infer_elementwise(hom_params, input, self._require_clear_data(), self.rows_budget)
 
     def forward_clear(self, input):
         return self._clenshaw(input, self._require_clear_data().to(device=input.device, dtype=input.dtype))

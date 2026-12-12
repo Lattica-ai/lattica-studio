@@ -21,4 +21,6 @@ This folder contains polynomial evaluation primitives and activation-style appro
 
 - `HomSign` approximates a discrete sign transition and is controlled by `x_accuracy` and `y_accuracy`.
 - Polynomial composition often trades off precision, depth, and level consumption.
+- `HomPolyEvalElementwise` of degree 4 whose T_4 coefficient is the same positive number in every polynomial takes
+  two levels, as two squarings; any other degree d takes ceil(log2(d + 1)).
 
