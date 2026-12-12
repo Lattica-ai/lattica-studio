@@ -79,6 +79,42 @@ class NjLayout:
         return values[..., self.slot_map()]
 
 
+def on_batch_axes(cls):
+    """Lets the NeuJeans op cls take batch axes. Its input is (*own leading axes, *batch axes, slots), with
+    own_axes() counting the op's own axes and the slot axis. Each batch entry gives cls's output alone, and the output
+    puts that output's own leading axes first, then the batch axes, then the slots."""
+    infer, clear = cls.infer_output_shape, cls.forward_clear
+
+    def batch_axes(self, shape):
+        return shape[self.own_axes() - 1:-1]
+
+    def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
+        shape = tuple(input.tensor_shape)
+        batch = batch_axes(self, shape)
+        if not batch:
+            return infer(self, input, **kwargs)
+        own = (*shape[:self.own_axes() - 1], shape[-1])
+        out = infer(self, input.make_copy(tensor_shape=own, n_axis=len(own) - 1), **kwargs)
+        out_shape = (*out.tensor_shape[:-1], *batch, out.tensor_shape[-1])
+        return out.make_copy(tensor_shape=out_shape, n_axis=len(out_shape) - 1)
+
+    def forward_clear(self, input):
+        batch = batch_axes(self, tuple(input.shape))
+        if not batch:
+            return clear(self, input)
+        n_lead = self.own_axes() - 1
+        # (*batch, *own leading axes, slots), one entry per row of the first axis
+        entries = input.movedim(tuple(range(n_lead)), tuple(range(len(batch), len(batch) + n_lead)))
+        outs = torch.stack([clear(self, x) for x in entries.reshape(-1, *entries.shape[len(batch):])])
+        outs = outs.reshape(*batch, *outs.shape[1:])
+        n_out_lead = outs.dim() - len(batch) - 1
+        return outs.movedim(tuple(range(len(batch))), tuple(range(n_out_lead, n_out_lead + len(batch))))
+
+    cls.infer_output_shape, cls.forward_clear = infer_output_shape, forward_clear
+    return cls
+
+
+@on_batch_axes
 class HomNjConv(HomOp):
     """A convolution with zero padding kernel // 2 and the given stride from a map in NjLayout(., phases, dense) to one
     in NjLayout(., phases // stride, dense), from one ciphertext of n_slots values to the output map's.
@@ -108,6 +144,9 @@ class HomNjConv(HomOp):
         self.phases = phases
         self.dense = dense
         self.stride = stride
+
+    def own_axes(self):
+        return 1
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]

@@ -5,11 +5,12 @@ import torch.nn.functional as functional
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
+from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices, on_batch_axes
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
+@on_batch_axes
 class HomFusedSlotsToCoefs(HomOp):
     """A bootstrap's SlotsToCoefs (StC) with the next linear layers inside, on a map's values in slots: each linear
     layer, a tail, gets its own output, its map coefficient-encoded, as the next bootstrap takes it. A tail is
@@ -95,6 +96,10 @@ class HomFusedSlotsToCoefs(HomOp):
             outputs.append(torch.complex(values, torch.zeros_like(values)) if dense
                            else torch.complex(*values.reshape(2, -1)))
         return outputs[0] if len(outputs) == 1 else torch.stack(outputs)
+
+    def own_axes(self):
+        # a map that fills the ring twice comes as its two parts
+        return len(NjLayout(self.in_channels, self.in_phases, self.dense).slots_shape)
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         shape = NjLayout(self.in_channels, self.in_phases, self.dense).slots_shape

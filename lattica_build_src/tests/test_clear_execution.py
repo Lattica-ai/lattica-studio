@@ -794,6 +794,41 @@ def test_fused_slots_to_coefs_clear_reads_a_natural_order_dense_map_in_the_padde
     torch.testing.assert_close(NjLayout(2, 2).unpack(torch.cat((out.real, out.imag))), expected)
 
 
+@pytest.mark.parametrize("op_name", ["nj_conv", "slots_to_coefs", "bootstrap"])
+def test_nj_ops_on_a_batch_give_each_entry_its_own_output(op_name):
+    """An op on a batch of 3 maps: the output holds each map's own output at its batch index, between the output's
+    own leading axes and its slots, in the shape infer_output_shape gives."""
+    from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
+
+    generator = torch.Generator().manual_seed(0)
+    conv = {"kind": "conv", "out_channels": 2, "kernel": 3, "stride": 1}
+    weight = torch.rand(2, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(2, generator=generator, dtype=torch.float64)
+    if op_name == "nj_conv":
+        op, lead = HomNjConv(2, 2, 3, 2, True).set_data(weight, bias), 0
+        maps = torch.rand(3, *NjLayout(2, 2, True).slots_shape, generator=generator, dtype=torch.float64)
+    elif op_name == "slots_to_coefs":
+        # a padded map comes as its two parts, ahead of the batch
+        op = HomFusedSlotsToCoefs(2, 2, [conv, {"kind": "scale"}], (7,), "natural", 2 ** 28).set_data(
+            weight, bias, torch.tensor([2., -3.], dtype=torch.float64))
+        maps, lead = torch.rand(3, *NjLayout(2, 2).slots_shape, generator=generator, dtype=torch.float64), 1
+    else:
+        op = HomFusedBootstrap(2, 2, [], (4, 3), 1.5, 3).set_data(torch.tensor([[0., 1.], [0., 1.]]))
+        # coefficient-encoded: half the map's values, complex
+        maps = torch.rand(3, NjLayout(2, 2).slots_shape[-1], generator=generator, dtype=torch.complex128)
+        lead = 0
+    batch = maps.movedim(0, lead)
+    out = op(batch)
+    inferred = op.infer_output_shape(HomValue(tensor_shape=tuple(batch.shape), n_axis=batch.dim() - 1),
+                                     internal_n=NjLayout(2, 2).size)
+    assert tuple(inferred.tensor_shape) == tuple(out.shape) and inferred.n_axis == out.dim() - 1
+    n_out_lead = out.dim() - 2
+    for entry in range(3):
+        torch.testing.assert_close(out.select(n_out_lead, entry), op(maps[entry]))
+
+
 def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     """The activation per channel on t = s / bound, s = D sin(2 pi m / D) / (2 pi) for each value m: with a stride-2
     conv as the tail, the output is the conv of the activation's map; without tails, the activation's values in S1

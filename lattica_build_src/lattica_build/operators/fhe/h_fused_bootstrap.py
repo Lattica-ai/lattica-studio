@@ -6,12 +6,13 @@ import torch
 
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
-from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
+from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices, on_batch_axes
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise, infer_elementwise
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
+@on_batch_axes
 class HomFusedBootstrap(HomFusedSlotsToCoefs):
     """A bootstrap of a coefficient-encoded map, with an activation and the next linear layers inside: complex for a
     padded map, of the real parts for a dense one.
@@ -58,6 +59,9 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         self.activation_bound = activation_bound
         self.log_delta = log_delta
         self.target_output_scale = target_output_scale
+
+    def own_axes(self):
+        return 1
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         layout = NjLayout(self.in_channels, self.in_phases, self.dense)
