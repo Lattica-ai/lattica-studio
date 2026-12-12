@@ -155,6 +155,21 @@ def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
     torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), db @ x)
 
 
+def test_pipeline_clear_restores_complex_weights():
+    """A matmul with complex weights through the serialized pipeline: the weights come back complex, and the output
+    is the real part of the product."""
+    from lattica_build.operators.ml.h_mat_mul import HomMatMul
+
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=8)
+    generator = torch.Generator().manual_seed(0)
+    weight = torch.complex(torch.randn(3, 8, dtype=torch.float64, generator=generator),
+                           torch.randn(3, 8, dtype=torch.float64, generator=generator))
+    pipeline = HomomorphicPipeline(hom=HomMatMul(dims=tuple(weight.shape), mul_axis=-1).set_data(weight),
+                                   input_shape=(8,))
+    x = torch.randn(8, dtype=torch.float64, generator=generator)
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), (weight @ x.to(weight.dtype)).real)
+
+
 def test_running_sum_clear_takes_a_padded_slot_axis():
     """3 values in a period of 4: the running sum of the 3 values."""
     x = torch.tensor([2., 3., 5.])
