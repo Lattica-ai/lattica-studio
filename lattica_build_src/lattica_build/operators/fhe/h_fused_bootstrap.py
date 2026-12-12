@@ -20,7 +20,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     a value m, D = 2**log_delta, and the activation evaluates a Chebyshev series per channel on
     t = s / activation_bound, so its coefficients must take the inverse sine. Then HomFusedSlotsToCoefs's S1 and tails
     run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
-    returns the activation's values instead, all the map's in S1 order as one value, which must fit the ring's slots.
+    returns the activation's values instead, all the map's in S1 order: as one value when they fit the ring's slots,
+    and for a padded map that fills them twice as its x and y parts (the layout's slots_shape).
 
     Input: a coefficient-encoded map in NjLayout(in_channels, in_phases, dense), as HomFusedSlotsToCoefs outputs it:
     (n_slots,) for a padded map's 2 n_slots values or a dense map's n_slots. data: the activation
@@ -68,9 +69,12 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
                              f"values")
         if self.tails:
             return self._tails_output(input)
-        if size > internal_n:
-            raise ValueError(f"the activation's {size} values must fit the ring's {internal_n} slots")
-        return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
+        if size <= internal_n:
+            return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
+        if self.dense or size != 2 * internal_n:
+            raise ValueError(f"the activation's {size} values must fit the ring's {internal_n} slots, or fill them "
+                             f"twice as a padded map's two parts")
+        return input.make_copy(tensor_shape=layout.slots_shape, n_axis=1, n_slots=internal_n)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         mod_chain = hom_params.mod_chain
@@ -93,5 +97,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         polynomials = HomPolyEvalElementwise(dims=(self.in_channels, 1, 1, activation.shape[-1])).set_data(activation)
         x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
         if not self.tails:
-            return bit_reverse_slices(layout.pack(x))
+            values = bit_reverse_slices(layout.pack(x))
+            # outside a traced pipeline there is no ring size, and the values stay one value
+            internal_n = self._clear_option("internal_n", layout.size)
+            return values if layout.size <= internal_n else values.reshape(layout.slots_shape)
         return self._apply_tails(x, tails_data)

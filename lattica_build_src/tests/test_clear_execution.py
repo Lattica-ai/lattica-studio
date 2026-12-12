@@ -796,6 +796,27 @@ def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     torch.testing.assert_close(out, bit_reverse_slices(layout.pack(activated)))
 
 
+def test_fused_bootstrap_without_tails_returns_a_map_that_fills_the_ring_twice_as_its_two_parts():
+    """A padded map of 2 internal_n values: the activation's values as the layout's two parts, x and y, each on the
+    ring's internal_n slots."""
+    from lattica_build.base_classes.hom_op import clear_options
+    from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+    from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
+
+    generator = torch.Generator().manual_seed(0)
+    layout, bound, log_delta = NjLayout(2, 2), 1.5, 3
+    internal_n = layout.size // 2
+    maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64) * 2 - 1
+    activation = torch.tensor([[0., 1.], [0., 1.]], dtype=torch.float64)            # t
+    op = HomFusedBootstrap(2, 2, [], (4, 3), bound, log_delta).set_data(activation)
+    output = op.infer_output_shape(HomValue(tensor_shape=(internal_n,), n_axis=0), internal_n=internal_n)
+    assert tuple(output.tensor_shape) == (2, internal_n) and output.n_slots == internal_n
+    with clear_options(internal_n=internal_n):
+        out = op(torch.complex(*layout.pack(maps).reshape(2, -1)))
+    t = 8 * torch.sin(2 * torch.pi * maps / 8) / (2 * torch.pi) / bound
+    torch.testing.assert_close(out, bit_reverse_slices(layout.pack(t)).reshape(2, internal_n))
+
+
 def test_fused_bootstrap_clear_reads_a_dense_map_inside_its_slices():
     """A dense map with junk in the guard. A stride-1 conv tail reads, for each kernel tap, the coefficient at the
     tap's row and column offsets inside the slice of the tap's phases, and zero outside the slice. With padded_tails,
