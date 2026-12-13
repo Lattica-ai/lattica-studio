@@ -6,7 +6,7 @@ activations. A 3 x 3 conv of 16 channels on the 32 x 32 image (the stem), then t
 The stem and layer 1 run on the fresh input's levels: the stem's conv and activation, then layer 1's conv (in the slot
 domain, zero padding) and activation, then one SlotsToCoefs with layer 2's conv and layer 3's second read as its
 tails. The fresh input holds two of EvalMod's words (four levels) besides the StC rows, for layer 1's conv and
-activation and S1's second level. Layers 2 and 3 each run after a bootstrap's EvalMod, as in resnet20_nj, and layer
+activation and S1's second level. Layers 2 and 3 each run after a bootstrap's EvalMod, as in resnet20, and layer
 3's conv runs in bootstrap 2's SlotsToCoefs; layer 3's second read is carried across bootstrap 2 and added to its
 output. The maps of the stem and layer 1 are in the dense layout; layers 2 and 3's maps, in the padded layout, fill the
 ring's slots twice."""
@@ -18,8 +18,8 @@ import torch
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.examples.advanced import resnet20_nj
-from lattica_build.examples.advanced.resnet20_nj import DATA, NjRelus
+from lattica_build.examples.advanced import resnet20
+from lattica_build.examples.advanced.resnet20 import DATA, Relus
 from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
 from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
 from lattica_build.operators.ml.h_conv import HomConvBase
@@ -33,7 +33,7 @@ from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS
 CONVS = ((16, 1), (64, 2), (256, 2), (256, 1))
 # The map of each layer, the stem's first
 LAYOUTS = (NjLayout(16, 4, dense=True), NjLayout(64, 2, dense=True), NjLayout(256, 1), NjLayout(256, 1))
-# The activation positions of NjRelus, the stem's first
+# The activation positions of Relus, the stem's first
 NAMES = ("stem", "L1", "L2", "L3")
 # Per layer with a second read, the layer whose map it reads
 READS = {3: 1}
@@ -106,8 +106,7 @@ def _tail(conv, norm, relus, name, delta_in):
     weight, bias = HomConvBase._fold_batch_norm(conv.weight.detach(), None, norm.running_mean, norm.running_var,
                                                 norm.weight.detach(), norm.bias.detach(), norm.eps,
                                                 relus.deltas[name])
-    tail = {"kind": "conv", "out_channels": conv.out_channels, "kernel": conv.kernel_size[0], "stride": conv.stride[0]}
-    return tail, [weight / delta_in[None, :, None, None], bias]
+    return {"kind": "conv", "stride": conv.stride[0]}, [weight / delta_in[None, :, None, None], bias]
 
 
 def _activation_op(relus, i):
@@ -127,8 +126,8 @@ def _bootstrap(model, i, s1_levels, message_scale):
     if i + 1 < len(CONVS):
         tail, data = _tail(model.convs[i + 1], model.norms[i + 1], relus, NAMES[i + 1], delta)
         tails = [tail]
-    return HomFusedBootstrap(layout.channels, layout.phases, tails, s1_levels, relus.s_max, relus.log_delta,
-                             message_scale if tails else None, layout.dense).set_data(coefs, *data)
+    return HomFusedBootstrap(tails, s1_levels, relus.s_max, relus.log_delta, message_scale if tails else None,
+                             layout.dense).set_data(coefs, *data)
 
 
 def _head(model):
@@ -160,18 +159,17 @@ class _Graph(HomOp):
         on_copies = weight.new_zeros(layout.channels, 9, 3, 3)
         for c, d in itertools.product(range(3), range(3)):
             on_copies[:, 3 * c + d, :, 1] = weight[:, c, :, d]
-        self.stem_conv = HomNjConv(9, layout.channels, 3, layout.phases, layout.dense).set_data(on_copies, bias)
+        self.stem_conv = HomNjConv(layout.dense).set_data(on_copies, bias)
         self.stem_act, delta = _activation_op(relus, 0)
         weight, bias = _tail(model.convs[1], model.norms[1], relus, "L1", delta)[1]
-        self.conv1 = HomNjConv(CONVS[0][0], CONVS[1][0], 3, layout.phases, layout.dense, CONVS[1][1])
-        self.conv1.set_data(weight, bias)
+        self.conv1 = HomNjConv(layout.dense, CONVS[1][1]).set_data(weight, bias)
         self.act1, delta = _activation_op(relus, 1)
         tail, data = _tail(model.convs[2], model.norms[2], relus, "L2", delta)
         conv, norm = model.reads["3"]
         read, read_data = _tail(conv, norm, relus, "L3", delta)
         # the stride-2 tails read layer 1's dense map in the padded layout
-        self.slots_to_coefs = HomFusedSlotsToCoefs(LAYOUTS[1].channels, LAYOUTS[1].phases, [tail, read], s1_levels,
-                                                   "natural", message_scale, True, True).set_data(*data, *read_data)
+        self.slots_to_coefs = HomFusedSlotsToCoefs([tail, read], s1_levels, "natural", message_scale, True,
+                                                   True).set_data(*data, *read_data)
         self.boot2, self.boot3 = (_bootstrap(model, i, s1_levels, message_scale) for i in (2, 3))
         self.join_parts = HomCombineRealImag()
         self.head = _head(model)
@@ -182,8 +180,8 @@ class _Graph(HomOp):
         return self.head(self.join_parts(self.boot3(self.boot2(x[0]) + x[1])))
 
 
-class Pipeline(resnet20_nj.Pipeline):
-    RELUS = NjRelus.from_json(DATA / "cifar10_w3wrs.json")
+class Pipeline(resnet20.Pipeline):
+    RELUS = Relus.from_json(DATA / "cifar10_w3wrs.json")
     BOOT_PRECISION = "nj8"
     WEIGHTS = DATA / "cifar10_w3wrs.pt"
 
