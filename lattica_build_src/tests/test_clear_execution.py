@@ -241,6 +241,33 @@ def test_convolution_clear_groups_dilation_and_bias():
     torch.testing.assert_close(op(image.flatten(1)), expected.flatten(1))
 
 
+
+@pytest.mark.parametrize("delta", [1.0, 0.25, "per channel"])
+def test_conv_bn_fused_clear_matches_torch(delta):
+    """HomConvBnFused folds the batch norm in set_data: in the clear it is torch's conv then BatchNorm2d, times delta,
+    one number or one per output channel."""
+    from lattica_build.operators.ml.h_conv import HomConvBnFused
+
+    torch.manual_seed(0)
+    c_in, c_out, hw = 4, 8, (4, 4)
+    conv = torch.nn.Conv2d(c_in, c_out, 3, padding=1, bias=False).double()
+    bn = torch.nn.BatchNorm2d(c_out).double().eval()
+    with torch.no_grad():
+        for tensor, (low, high) in ((bn.running_mean, (-1, 1)), (bn.running_var, (0.5, 2)),
+                                    (bn.weight, (0.5, 2)), (bn.bias, (-1, 1))):
+            tensor.uniform_(low, high)
+    if delta == "per channel":
+        delta = torch.linspace(0.25, 2, c_out, dtype=torch.float64)
+    x = torch.randn(c_in, *hw, dtype=torch.float64)
+
+    op = HomConvBnFused(c_in, c_out, 3, stride=1, padding=1, image_hw=hw)
+    op.set_data(conv.weight.detach(), None, bn.running_mean, bn.running_var,
+                bn.weight.detach(), bn.bias.detach(), bn.eps, delta)
+
+    with torch.no_grad():
+        expected = torch.as_tensor(delta)[..., None, None] * bn(conv(x[None]))[0]
+    torch.testing.assert_close(op(x.flatten(1)), expected.flatten(1))
+
 def test_polynomial_clear_prepends_coefficient_batch_dimensions():
     x = torch.tensor([[0., .25], [.5, 1.]], dtype=torch.float64)
     # Chebyshev coefficients, lowest degree first, of x and 2*x**2 - 1.
@@ -316,32 +343,6 @@ def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding):
     conv_bias.set_data(weight, bias)
     out = conv_bias.forward_clear(vec)
     assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected + bias[:, None, None])
-
-
-@pytest.mark.parametrize("delta", [1.0, 0.25])
-def test_mux_conv_bn_fused_clear_matches_torch(delta):
-    """HomMuxConvBnFused folds the batch norm in set_data: in the clear it is torch's
-    conv then BatchNorm2d, times delta."""
-    from lattica_build.operators.ml.h_mux_conv import HomMuxConvBnFused, MuxLayout
-
-    torch.manual_seed(0)
-    c_in, c_out, hw = 4, 8, (4, 4)
-    conv = torch.nn.Conv2d(c_in, c_out, 3, stride=2, padding=1, bias=False).double()
-    bn = torch.nn.BatchNorm2d(c_out).double().eval()
-    with torch.no_grad():
-        for tensor, (low, high) in ((bn.running_mean, (-1, 1)), (bn.running_var, (0.5, 2)),
-                                    (bn.weight, (0.5, 2)), (bn.bias, (-1, 1))):
-            tensor.uniform_(low, high)
-    x = torch.randn(c_in, *hw, dtype=torch.float64)
-
-    op = HomMuxConvBnFused(tuple(conv.weight.shape), hw, stride=2, padding=1)
-    op.set_data(conv.weight.detach(), None, bn.running_mean, bn.running_var,
-                bn.weight.detach(), bn.bias.detach(), bn.eps, delta)
-    out = op.forward_clear(MuxLayout(c_in, *hw).pack(x))
-
-    with torch.no_grad():
-        expected = delta * bn(conv(x[None]))[0]
-    assert torch.allclose(out[MuxLayout(c_out, *op.output_hw).slot_map()], expected)
 
 
 def _ciphertext_slot_sums(x, n_slots, nb_cols_list, internal_n):
