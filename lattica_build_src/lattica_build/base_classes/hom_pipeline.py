@@ -29,6 +29,16 @@ from lattica_build.params.bootstrapping_params import BootstrappingParams
 from lattica_build.params.params import HomParams, DecompositionType, resolve_n_slots
 
 
+def load_tensors(tensors_bytes: bytes) -> Dict[str, Tensor]:
+    """Load the pipeline tensors and restore complex tensors recorded as real pairs."""
+    tensors = safetensors_load(tensors_bytes)
+    header_len = int.from_bytes(tensors_bytes[:8], "little")
+    metadata = json.loads(tensors_bytes[8:8 + header_len]).get("__metadata__") or {}
+    for name in json.loads(metadata.get("complex_tensors", "[]")):
+        tensors[name] = torch.view_as_complex(tensors[name].contiguous())
+    return tensors
+
+
 class PipeSec(enum.StrEnum):
     CLIENT_PRE  = enum.auto()
     HOM         = enum.auto()
@@ -175,12 +185,7 @@ class HomomorphicPipeline:
                 raise ValueError(f"The pipeline expects real slots for input {name!r}.")
             if pipeline_ir['input_is_complex'][name]:
                 values[index] = values[index].to(torch.complex128)
-        tensors = safetensors_load(tensors_bytes)
-        # Use the header to restore complex tensors stored as real pairs.
-        header_len = int.from_bytes(tensors_bytes[:8], "little")
-        metadata = json.loads(tensors_bytes[8:8 + header_len]).get("__metadata__") or {}
-        for name in json.loads(metadata.get("complex_tensors", "[]")):
-            tensors[name] = torch.view_as_complex(tensors[name].contiguous())
+        tensors = load_tensors(tensors_bytes)
 
         def resolve_data(section, path):
             node = graph[section]
