@@ -57,7 +57,7 @@ def _conv(conv, bn, delta_out, delta_in):
     weight, mean, var, gamma, beta = (t.detach().double() for t in (conv.weight, bn.running_mean, bn.running_var,
                                                                      bn.weight, bn.bias))
     weight, bias = HomConvBase._fold_batch_norm(weight, None, mean, var, gamma, beta, bn.eps, delta_out)
-    tail = {"kind": "conv", "out_channels": conv.out_channels, "kernel": conv.kernel_size[0], "stride": conv.stride[0]}
+    tail = {"kind": "conv", "stride": conv.stride[0]}
     return tail, [weight / delta_in[None, :, None, None], bias]
 
 
@@ -76,8 +76,7 @@ def _block_input_tails(layer, block, model_block, delta_in):
 def _relu_bootstrap(layer, name, tails, data):
     """The bootstrap of the ReLU at position `name` of a layer-`layer` map, its folded polynomial per channel, with
     these tails."""
-    layout = LAYOUTS[layer]
-    return HomFusedBootstrap(layout.channels, layout.phases, tails, S1_LEVELS, FOLDED["s_max"], FOLDED["log_delta"],
+    return HomFusedBootstrap(LAYOUTS[layer].phases, tails, S1_LEVELS, FOLDED["s_max"], FOLDED["log_delta"],
                              MESSAGE_SCALE if tails else None).set_data(torch.tensor(FOLDED[name]), *data)
 
 
@@ -97,8 +96,7 @@ class _NjStem(HomOp):
         values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1).reshape(2, -1, 15)
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
         tails, data = _block_input_tails(1, 1, first_block, delta)
-        self.slots_to_coefs = HomFusedSlotsToCoefs(layout.channels, layout.phases, tails, (7,), "natural",
-                                                   MESSAGE_SCALE).set_data(*data)
+        self.slots_to_coefs = HomFusedSlotsToCoefs(layout.phases, tails, (7,), "natural", MESSAGE_SCALE).set_data(*data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.slots_to_coefs(self.relu(self.conv(x)))
