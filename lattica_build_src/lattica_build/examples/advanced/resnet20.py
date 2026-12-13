@@ -38,24 +38,24 @@ N_SPECIAL_PRIMES = 5
 # The maps of layers 1 and 3 (32 x 32 and 8 x 8), where the first conv and the head pack their values
 LAYOUTS = {1: NjLayout(16, 4), 3: NjLayout(64, 1)}
 S1_LEVELS = (4, 3)
-# Per ReLU position ("stem", "L{layer}B{block}r{1|2}") and per channel c: the scale delta_c = 1 / (the channel's largest
-# |y| on the 45,000 CIFAR-10 training images that are not held out), which the conv before the ReLU folds in, and the
-# Chebyshev coefficients (T0, T2, ..., T14) of an even degree-14 polynomial p_c(u) for |u|: a least-squares fit on that
-# channel's recorded inputs u = delta_c * y, plus 1e-3 of a uniform weight over [0, 1.3], which keeps p_c bounded a
-# little beyond the largest input. No labels and no training: the fit only follows the inputs the channel sees.
-RELU = json.loads((Path(__file__).parent / "data" / "resnet20_relu_per_channel_deg14.json").read_text())
-DELTA_INITIAL = torch.tensor(RELU["stem"]["delta"], dtype=torch.float64)
-DELTAS = [[[torch.tensor(RELU[f"L{layer}B{block}r{r}"]["delta"], dtype=torch.float64) for r in (1, 2)]
+# The ReLUs, per position ("stem", "L{layer}B{block}r{1|2}") and per channel c. No labels and no training: every fit
+# follows only the inputs the channel sees on the 45,000 CIFAR-10 training images that are not held out.
+# - "delta": per position, the scale delta_c = 1 / (the channel's largest |y| on those images), which the conv before
+#   the ReLU folds in, so the ReLU's input is u = delta_c y.
+# - "stem": the first ReLU, which runs without a bootstrap: the Chebyshev coefficients (T0, T2, ..., T14) of an even
+#   degree-14 polynomial for |u|, a least-squares fit on the channel's recorded inputs plus 1e-3 of a uniform weight
+#   over [0, 1.3], which keeps it bounded a little beyond the largest input.
+# - "L{layer}B{block}r{1|2}": the Chebyshev coefficients (degree 12, on t = s / s_max) of a polynomial A_c(s) ~
+#   max(0, u), where s = D sin(2 pi u / D) / (2 pi) is what EvalMod returns for u (D = 2**log_delta): the inverse sine
+#   and the ReLU in one polynomial. A_c = (o + q_c) / 2, with o an odd degree-11 least-squares fit of the inverse sine
+#   u(s) on [-s_max, s_max] and q_c an even degree-12 least-squares fit of |u(s)| on the channel's recorded inputs,
+#   plus 1e-3 of a uniform weight over [0, s_max]; s_max is the sine of 1.3.
+RELU = json.loads((Path(__file__).parent / "data" / "resnet20_relu_per_channel_deg12_folded.json").read_text())
+DELTA_INITIAL = torch.tensor(RELU["delta"]["stem"], dtype=torch.float64)
+DELTAS = [[[torch.tensor(RELU["delta"][f"L{layer}B{block}r{r}"], dtype=torch.float64) for r in (1, 2)]
            for block in (1, 2, 3)] for layer in (1, 2, 3)]
-# Per ReLU position after the first ("L{layer}B{block}r{1|2}") and per channel c: the Chebyshev coefficients (degree 12,
-# on t = s / s_max) of a polynomial A_c(s) ~ max(0, u), where s = D sin(2 pi u / D) / (2 pi) is what EvalMod returns for
-# u = delta_c y (D = 2**log_delta, delta_c of DELTAS): the inverse sine and the ReLU in one polynomial.
-# A_c = (o + q_c) / 2, with o an odd degree-11 least-squares fit of the inverse sine u(s) on [-s_max, s_max] and q_c an
-# even degree-12 least-squares fit of |u(s)| on the channel's recorded inputs (those of RELU's fits), plus 1e-3
-# of a uniform weight over [0, s_max]; s_max is the sine of 1.3. No labels and no training.
-FOLDED = json.loads((Path(__file__).parent / "data" / "resnet20_relu_per_channel_deg12_folded.json").read_text())
 # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
-MESSAGE_SCALE = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - FOLDED["log_delta"])
+MESSAGE_SCALE = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - RELU["log_delta"])
 
 # The official CIFAR-10 test batch, and the normalization the model was trained with.
 CIFAR_BATCH = Path(__file__).parent / "data" / "cifar10_test_batch"
@@ -91,7 +91,7 @@ def _block_input_tails(layer, block, model_block, delta_in):
 
 class _Stem(HomOp):
     """The first conv and its ReLU without a bootstrap: on the image's values, the conv with the first delta folded in,
-    the ReLU per value, (u + |u|) / 2 with |u| RELU's fit for the channel, then the first block's tails."""
+    the ReLU per value, (u + |u|) / 2 with |u| the channel's degree-14 fit, then the first block's tails."""
 
     def __init__(self, model, first_block):
         super().__init__()
@@ -99,7 +99,7 @@ class _Stem(HomOp):
         delta = DELTA_INITIAL
         self.conv = HomNjConv().set_data(*_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
-        coefs[:, ::2] = torch.tensor(RELU["stem"]["coefs"], dtype=torch.float64) / 2
+        coefs[:, ::2] = torch.tensor(RELU["stem"], dtype=torch.float64) / 2
         coefs[:, 1] += 0.5
         values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1).reshape(2, -1, 15)
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
@@ -119,12 +119,12 @@ class _Block(HomOp):
         super().__init__()
         delta1, delta2 = DELTAS[layer - 1][block - 1]
         conv2, data = _conv(model_block.conv2, model_block.bn2, delta2, delta1)
-        self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, FOLDED["s_max"], FOLDED["log_delta"],
-                                       MESSAGE_SCALE).set_data(torch.tensor(FOLDED[f"L{layer}B{block}r1"]), *data)
+        self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, RELU["s_max"], RELU["log_delta"],
+                                       MESSAGE_SCALE).set_data(torch.tensor(RELU[f"L{layer}B{block}r1"]), *data)
         tails, data = next_tails
-        self.relu2 = HomFusedBootstrap(tails, S1_LEVELS, FOLDED["s_max"], FOLDED["log_delta"],
+        self.relu2 = HomFusedBootstrap(tails, S1_LEVELS, RELU["s_max"], RELU["log_delta"],
                                        MESSAGE_SCALE if tails else None).set_data(
-            torch.tensor(FOLDED[f"L{layer}B{block}r2"]), *data)
+            torch.tensor(RELU[f"L{layer}B{block}r2"]), *data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.relu2(self.relu1(x[0]) + x[1])
