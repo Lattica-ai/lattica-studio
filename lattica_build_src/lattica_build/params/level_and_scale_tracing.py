@@ -1,21 +1,26 @@
 """See `params/README.md` for usage details."""
 
+from __future__ import annotations
+
 import copy
 
 import torch
 
-from lattica_build.base_classes.hom_value import HomValue
-from typing import Sequence, Tuple
+from typing import TYPE_CHECKING, Sequence, Tuple
 from decimal import Decimal
 
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
+if TYPE_CHECKING:  # a runtime import is circular: base_classes imports params.params, which imports this module
+    from lattica_build.base_classes.hom_value import HomValue
+
 
 class ModulusChain():
 
-    def __init__(self, hom_params):
+    def __init__(self, hom_params, factors_per_row=None):
+        """factors_per_row: the chain's primes, as ints or strings. None draws new primes."""
         self._set_pipeline_sections(hom_params)
-        self.post_init()
+        self.post_init(factors_per_row)
         # the absolute rows the level tracing drops, in order (apply_drop_config)
         self.drop_order = []
 
@@ -27,7 +32,7 @@ class ModulusChain():
             ["special_primes", ((61,),) * hom_params.num_special_primes],
         )
 
-    def post_init(self):
+    def post_init(self, factors_per_row):
         # Compute rows range for each section.
         self.section_rows = {}
         current_row = 0
@@ -50,12 +55,15 @@ class ModulusChain():
         for row_idx, num_cols in enumerate(num_cols_per_row):
             self.full_active_cols[row_idx, :num_cols] = 1
 
-        # Sample primes, boot_base first, so q0 is the same prime the one-row
-        # ring-switch subring chain gets.
-        base_rows = self.section_rows.get("boot_base", [])
-        order = base_rows + [row for row in range(self.num_rows) if row not in base_rows]
-        drawn = dict(zip(order, get_primes_from_precisions_list([self.full_q_list[row] for row in order])))
-        self.factors_per_row = [drawn[row] for row in range(self.num_rows)]
+        if factors_per_row is None:
+            factors_per_row = get_primes_from_precisions_list(self.full_q_list)
+        self.factors_per_row = [[int(p) for p in row] for row in factors_per_row]
+        if [len(row) for row in self.factors_per_row] != num_cols_per_row.tolist():
+            raise ValueError(f"factors_per_row has {[len(row) for row in self.factors_per_row]} primes per row; "
+                             f"the chain has {num_cols_per_row.tolist()}.")
+
+    def get_primes_of_section(self, section_name):
+        return [self.factors_per_row[row] for row in self.section_rows[section_name]]
 
     def get_rows_of_sections(self, section_names):
         rows = []

@@ -299,12 +299,9 @@ class HomomorphicPipeline:
 
     def _serialize_modulus_chain(self, hom_params: HomParams) -> dict:
         """Serialize modulus-chain metadata into JSON-friendly lists."""
-        mod_chain = getattr(hom_params, "mod_chain", None)
-        if mod_chain is None:
-            raise ValueError("hom_params.mod_chain is not initialized")
+        mod_chain = hom_params.mod_chain
         return {
             "full_q_list_precision": [list(row) for row in mod_chain.full_q_list],
-            "factors_per_row": [list(map(int, row)) for row in mod_chain.factors_per_row],
             "section_rows": {name: list(rows) for name, rows in mod_chain.section_rows.items()},
             "num_rows": int(mod_chain.num_rows),
             "max_num_cols": int(mod_chain.max_num_cols),
