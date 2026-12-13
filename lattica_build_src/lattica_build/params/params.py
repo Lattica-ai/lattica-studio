@@ -122,7 +122,7 @@ class HomParams:
                                                and 0 <= self.num_init_rows <= len(self.full_q_list_precision))):
             raise ValueError(f"num_init_rows must be None or an int from 0 to the {len(self.full_q_list_precision)} "
                              f"pipeline rows; got {self.num_init_rows!r}.")
-        for name in ("real_boot", "slim_boot"):
+        for name in ("real_boot", "slim_boot", "input_holds_stc_rows"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool; got {getattr(self, name)!r}.")
         if self.boot_precision not in BOOT_PRECISIONS:
