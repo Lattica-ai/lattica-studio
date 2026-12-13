@@ -13,9 +13,10 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 class HomFusedSlotsToCoefs(HomOp):
     """A bootstrap's SlotsToCoefs (StC) with the next linear layers inside, on a map's values in slots: each linear
     layer, a tail, gets its own output, its map coefficient-encoded, as the next bootstrap takes it. A tail is
-    {"kind": "conv", "stride"} (zero padding kernel // 2, at most the map's phases p: a kernel tap then moves a
-    sub-image by at most one row and one column, which NjLayout's zeros cover) or {"kind": "scale"} (channel c times
-    scale[c]). S1, the StC's first log2(SLICE) stages, acts inside each slice and runs once for all the tails.
+    {"kind": "conv", "stride"} (an odd kernel with zero padding kernel // 2, at most the map's phases p: a kernel tap
+    then moves a sub-image by at most one row and one column, which NjLayout's zeros cover; the stride divides p) or
+    {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(SLICE) stages, acts inside each slice and
+    runs once for all the tails.
 
     Input: the 2 n_slots values of a map in NjLayout(C, p), as (2, n_slots), in input_order "natural" or "s1"; the
     values off the image positions are ignored. data: per tail, in order, a conv's weight
@@ -24,7 +25,8 @@ class HomFusedSlotsToCoefs(HomOp):
     Output: per tail, its map in NjLayout(out_channels, p / stride) (a scale's: the input's), as a value of
     n_out slots for its 2 n_out values: in the clear, x + i y with x the first n_out values and y the others (natural
     order), zero off the image positions (the ciphertext holds other values there, which the next fused op leaves
-    out). One tail gives that value, several give them stacked on a new first axis.
+    out). One tail gives that value, several give them stacked on a new first axis. n_out is at most the input map's
+    2 n_slots and the ring's slots.
     Levels: one per S1 level and one for the tails; the output is at target_output_scale.
 
     Args:
@@ -56,18 +58,27 @@ class HomFusedSlotsToCoefs(HomOp):
         (tail, tensors), *_ = self._tail_tensors(data)
         return NjLayout.of_size(tensors[0].shape[1] if tail["kind"] == "conv" else tensors[0].shape[0], size)
 
-    def _tails_output(self, input: HomValue, layout: NjLayout, data) -> HomValue:
+    def _tails_output(self, input: HomValue, layout: NjLayout, data, internal_n: int) -> HomValue:
         """The tails' coefficient-encoded outputs from a map in `layout`, data their tensors in order: one value of
         n_out slots, or several stacked. A conv outputs its weight's out_channels at phases / stride."""
         for tail, tensors in self._tail_tensors(data):
-            if tail["kind"] == "conv" and tensors[0].shape[-1] // 2 > layout.phases:
-                raise ValueError(f"a conv tail's kernel // 2 must be at most the map's phases ({layout.phases}); got "
-                                 f"a kernel of {tensors[0].shape[-1]}")
+            if tail["kind"] != "conv":
+                continue
+            kernel = tensors[0].shape[-1]
+            if kernel % 2 == 0 or kernel // 2 > layout.phases:
+                raise ValueError(f"a conv tail's kernel must be odd, with kernel // 2 at most the map's phases "
+                                 f"({layout.phases}); got a kernel of {kernel}")
+            if layout.phases % tail["stride"]:
+                raise ValueError(f"a conv tail's stride must divide the map's phases ({layout.phases}); got "
+                                 f"{tail['stride']}")
         n_out = {NjLayout(tensors[0].shape[0], layout.phases // tail["stride"]).size // 2 if tail["kind"] == "conv"
                  else layout.size // 2 for tail, tensors in self._tail_tensors(data)}
         if len(n_out) != 1:
             raise ValueError(f"the tails of one op must output maps of the same size; got {sorted(n_out)} slots")
         n_out = n_out.pop()
+        if n_out > min(layout.size, internal_n):
+            raise ValueError(f"the tails' output of {n_out} slots must fit the input map's {layout.size} values and "
+                             f"the ring's {internal_n} slots")
         if len(self.tails) == 1:
             return input.make_copy(tensor_shape=(n_out,), n_axis=0, n_slots=n_out)
         return input.make_copy(tensor_shape=(len(self.tails), n_out), n_axis=1, n_slots=n_out)
@@ -89,13 +100,13 @@ class HomFusedSlotsToCoefs(HomOp):
             outputs.append(torch.complex(*values.reshape(2, -1)))
         return outputs[0] if len(outputs) == 1 else torch.stack(outputs)
 
-    def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
+    def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
         if input.tensor_shape != (2, n_slots):
             raise ValueError(f"HomFusedSlotsToCoefs takes the values of its input map as (2, n_slots); got "
                              f"{input.tensor_shape}")
         data = self._data()
-        return self._tails_output(input, self._input_layout(2 * n_slots, data), data)
+        return self._tails_output(input, self._input_layout(2 * n_slots, data), data, internal_n)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         output = infer_modswitch_by_num_levels(hom_params, input, num_levels=len(self.s1_levels) + 1, rows_budget=None)

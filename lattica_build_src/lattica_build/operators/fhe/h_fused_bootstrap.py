@@ -56,7 +56,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         size = 2 * input.tensor_shape[0]
         layout = NjLayout.of_size(activation.shape[0], size)
         if self.tails:
-            return self._tails_output(input, layout, tails_data)
+            return self._tails_output(input, layout, tails_data, internal_n)
         if size > internal_n:
             raise ValueError(f"the activation's {size} values must fit the ring's {internal_n} slots")
         return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
