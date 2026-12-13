@@ -13,7 +13,8 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
 class HomFusedBootstrap(HomFusedSlotsToCoefs):
-    """A complex bootstrap of a coefficient-encoded map, with an activation and the next linear layers inside.
+    """A complex bootstrap of a coefficient-encoded map, with an activation and the next linear layers inside. It needs
+    real_boot=False and slim_boot=False.
 
     ModRaise, CoefsToSlots and EvalMod put the map's values in slots. EvalMod returns s = D sin(2 pi m / D) / (2 pi) for
     a value m, D = 2**log_delta, and the activation evaluates a Chebyshev series per channel on
@@ -25,8 +26,9 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     x + i y as HomFusedSlotsToCoefs outputs it). data: the activation [C, degree + 1], one series per channel, lowest
     degree first, then the tails' tensors as HomFusedSlotsToCoefs takes them. Output: as HomFusedSlotsToCoefs's.
     Levels: after EvalMod the ciphertext holds the StC rows, the pipeline's and the base word; the activation's levels,
-    then (with tails) one per S1 level and one for the tails come from those rows in order. EvalMod ends at the scale
-    of the activation's first prime. Without tails the output keeps it; with tails it is target_output_scale.
+    then (with tails) one per S1 level and one for the tails come from those rows in order. With fewer levels than the
+    chain has StC primes, the ciphertext holds only the last StC primes, as many as the levels. EvalMod ends at the
+    scale of the activation's first prime. Without tails the output keeps it; with tails it is target_output_scale.
 
     Args:
         tails: The tails, as HomFusedSlotsToCoefs's; [] for the activation's values.
@@ -40,14 +42,11 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
 
     def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int,
                  target_output_scale: int | None = None) -> None:
-        super(HomFusedSlotsToCoefs, self).__init__()   # no input_order: the input is coefficient-encoded
+        super().__init__(tails, s1_levels, "s1", target_output_scale)   # EvalMod leaves the values in S1 order
         if bool(tails) != (target_output_scale is not None):
             raise ValueError("HomFusedBootstrap takes a target_output_scale with tails and none without")
-        self.tails = tails
-        self.s1_levels = tuple(s1_levels)
         self.activation_bound = activation_bound
         self.log_delta = log_delta
-        self.target_output_scale = target_output_scale
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         if len(input.tensor_shape) != 1:
@@ -63,14 +62,25 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
+        if hom_params.real_boot or hom_params.slim_boot:
+            raise ValueError("HomFusedBootstrap needs real_boot=False and slim_boot=False")
         mod_chain = hom_params.mod_chain
-        rows = [row for name in ("boot_stc", "pipeline", "boot_base") for row in mod_chain.section_rows[name]]
-        output = input.make_copy(active_rows=mod_chain.full_active_rows[rows].tolist(),
-                                 active_cols=mod_chain.full_active_cols[rows].tolist(),
-                                 pt_scale=mod_chain.factors_per_row[rows[0]][0])
         num_levels = math.ceil(math.log2(self._data()[0].shape[-1]))
         if self.tails:
             num_levels += len(self.s1_levels) + 1
+        stc_rows = mod_chain.section_rows["boot_stc"]
+        rows = stc_rows + mod_chain.section_rows["pipeline"] + mod_chain.section_rows["boot_base"]
+        cols = mod_chain.full_active_cols[rows].tolist()
+        # A bootstrap with fewer levels than the chain has StC primes leaves the first StC primes out, so its last
+        # level drops the last StC prime. EvalMod ends at the scale of the first StC prime that the ciphertext holds.
+        stc_primes = [(i, col) for i in range(len(stc_rows)) for col, on in enumerate(cols[i]) if on]
+        left_out = max(0, len(stc_primes) - num_levels)
+        for i, col in stc_primes[:left_out]:
+            cols[i][col] = 0
+        held = [i for i in range(len(rows)) if any(cols[i])]
+        first_row, first_col = stc_primes[left_out]
+        output = input.make_copy(active_rows=[rows[i] for i in held], active_cols=[cols[i] for i in held],
+                                 pt_scale=mod_chain.factors_per_row[rows[first_row]][first_col])
         output = infer_modswitch_by_num_levels(hom_params, output, num_levels=num_levels, rows_budget=None)
         return output if self.target_output_scale is None else output.make_copy(pt_scale=self.target_output_scale)
 

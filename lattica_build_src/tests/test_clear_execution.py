@@ -749,6 +749,17 @@ def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_or
         assert torch.all(torch.cat((tail_out.real, tail_out.imag)) == layout.pack(tail_expected))
 
 
+def test_fused_conv_tail_refuses_a_kernel_that_reaches_past_the_layouts_padding():
+    """A conv tail reaches kernel // 2 pixels beyond a pixel, which is at most one row or column of the 8 x 8
+    sub-images when kernel // 2 is at most the map's phases: a 5 x 5 kernel at 1 phase is refused."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+
+    op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (7,), "natural", 2 ** 28).set_data(
+        torch.zeros(2, 2, 5, 5), torch.zeros(2))
+    with pytest.raises(ValueError, match="kernel // 2 must be at most"):
+        op.infer_output_shape(HomValue(tensor_shape=(2, 128)))
+
+
 def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     """The activation per channel on t = s / bound, s = D sin(2 pi m / D) / (2 pi) for each value m: with a stride-2
     conv as the tail, the output is the conv of the activation's map; without tails, the activation's values in S1

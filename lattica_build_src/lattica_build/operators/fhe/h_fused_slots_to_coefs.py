@@ -13,8 +13,9 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 class HomFusedSlotsToCoefs(HomOp):
     """A bootstrap's SlotsToCoefs (StC) with the next linear layers inside, on a map's values in slots: each linear
     layer, a tail, gets its own output, its map coefficient-encoded, as the next bootstrap takes it. A tail is
-    {"kind": "conv", "stride"} (zero padding kernel // 2) or {"kind": "scale"} (channel c times scale[c]). S1, the
-    StC's first log2(SLICE) stages, acts inside each slice and runs once for all the tails.
+    {"kind": "conv", "stride"} (zero padding kernel // 2, at most the map's phases p: a kernel tap then moves a
+    sub-image by at most one row and one column, which NjLayout's zeros cover) or {"kind": "scale"} (channel c times
+    scale[c]). S1, the StC's first log2(SLICE) stages, acts inside each slice and runs once for all the tails.
 
     Input: the 2 n_slots values of a map in NjLayout(C, p), as (2, n_slots), in input_order "natural" or "s1"; the
     values off the image positions are ignored. data: per tail, in order, a conv's weight
@@ -58,6 +59,10 @@ class HomFusedSlotsToCoefs(HomOp):
     def _tails_output(self, input: HomValue, layout: NjLayout, data) -> HomValue:
         """The tails' coefficient-encoded outputs from a map in `layout`, data their tensors in order: one value of
         n_out slots, or several stacked. A conv outputs its weight's out_channels at phases / stride."""
+        for tail, tensors in self._tail_tensors(data):
+            if tail["kind"] == "conv" and tensors[0].shape[-1] // 2 > layout.phases:
+                raise ValueError(f"a conv tail's kernel // 2 must be at most the map's phases ({layout.phases}); got "
+                                 f"a kernel of {tensors[0].shape[-1]}")
         n_out = {NjLayout(tensors[0].shape[0], layout.phases // tail["stride"]).size // 2 if tail["kind"] == "conv"
                  else layout.size // 2 for tail, tensors in self._tail_tensors(data)}
         if len(n_out) != 1:
