@@ -87,8 +87,7 @@ class _NjStem(HomOp):
         super().__init__()
         layout = LAYOUTS[1]
         delta = DELTA_INITIAL
-        self.conv = HomNjConv(3, layout.channels, 3).set_data(
-            *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
+        self.conv = HomNjConv().set_data(*_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
         coefs[:, ::2] = torch.tensor(RELU["stem"]["coefs"], dtype=torch.float64) / 2
         coefs[:, 1] += 0.5

@@ -77,34 +77,24 @@ class HomNjConv(HomOp):
     """A convolution with zero padding kernel // 2 and stride 1 between two maps in NjLayout of the same phases,
     from one ciphertext of n_slots values to two.
 
+    data: weight [out_channels, in_channels, kernel, kernel] and bias [out_channels].
     Input: the first n_slots values (natural order) of a map in NjLayout, which hold its first channels; the conv
     reads the first in_channels of them. Output: the out_channels-channel map's 2 n_slots values (natural order) as
     two parts, (2, n_slots), so the maps have p phases with out_channels p**2 SLICE = 2 n_slots. An output position
-    off the image is zero.
-    data: weight [out_channels, in_channels, kernel, kernel] and bias [out_channels]. One level; the scale is kept.
-
-    Args:
-        in_channels: Channels the conv reads.
-        out_channels: Channels of the output map.
-        kernel: Kernel size.
+    off the image is zero. One level; the scale is kept.
     """
 
     OP_TYPE = HomOpType.NjConv
-
-    def __init__(self, in_channels: int, out_channels: int, kernel: int) -> None:
-        super().__init__()
-        self.in_channels = in_channels
-        self.out_channels = out_channels
-        self.kernel = kernel
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
         if input.tensor_shape != (n_slots,):
             raise ValueError(f"HomNjConv takes the first n_slots values of a map as (n_slots,); got "
                              f"{input.tensor_shape}")
-        phases = NjLayout.of_size(self.out_channels, 2 * n_slots).phases
-        if NjLayout(self.in_channels, phases).size > n_slots:
-            raise ValueError(f"HomNjConv reads {self.in_channels} channels at {phases} phases from {n_slots} values")
+        out_channels, in_channels = self._require_clear_data()[0].shape[:2]
+        phases = NjLayout.of_size(out_channels, 2 * n_slots).phases
+        if NjLayout(in_channels, phases).size > n_slots:
+            raise ValueError(f"HomNjConv reads {in_channels} channels at {phases} phases from {n_slots} values")
         return input.make_copy(tensor_shape=(2, n_slots), n_axis=1)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
@@ -113,7 +103,8 @@ class HomNjConv(HomOp):
     def forward_clear(self, input):
         weight, bias = (tensor.to(input) for tensor in self._require_clear_data())
         n_slots = input.shape[-1]
-        output = NjLayout.of_size(self.out_channels, 2 * n_slots)
-        x = NjLayout(n_slots // (output.phases ** 2 * SLICE), output.phases).unpack(input)[:self.in_channels]
-        y = functional.conv2d(x[None], weight, bias, padding=self.kernel // 2)[0]
+        out_channels, in_channels, kernel, _ = weight.shape
+        output = NjLayout.of_size(out_channels, 2 * n_slots)
+        x = NjLayout(n_slots // (output.phases ** 2 * SLICE), output.phases).unpack(input)[:in_channels]
+        y = functional.conv2d(x[None], weight, bias, padding=kernel // 2)[0]
         return output.pack(y).reshape(2, n_slots)

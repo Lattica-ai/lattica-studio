@@ -718,7 +718,7 @@ def test_nj_conv_clear_convolves_the_first_part_into_both():
     weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(4, generator=generator, dtype=torch.float64)
     values = NjLayout(4, 2).pack(maps)[:1024]                # the first 2 channels
-    out = HomNjConv(2, 4, 3).set_data(weight, bias)(values)
+    out = HomNjConv().set_data(weight, bias)(values)
     assert out.shape == (2, 1024)
     expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=1)[0]
     torch.testing.assert_close(NjLayout(4, 2).unpack(out.reshape(-1)), expected)
