@@ -49,12 +49,16 @@ class NjLayout:
     def size(self) -> int:
         return self.channels * self.phases ** 2 * SLICE
 
+    def slot(self, channel, row, column):
+        """The position of each (channel, row, column); takes ints or index arrays, numpy or torch."""
+        p = self.phases
+        return ((channel * p + row % p) * p + column % p) * SLICE + (row // p) * ROW + column // p
+
     def slot_map(self) -> torch.Tensor:
         """[C, 8 p, 8 p] position of each map entry."""
-        p, side = self.phases, SUB * self.phases
-        channel, row, column = torch.meshgrid(torch.arange(self.channels), torch.arange(side), torch.arange(side),
-                                              indexing="ij")
-        return ((channel * p + row % p) * p + column % p) * SLICE + (row // p) * ROW + column // p
+        side = SUB * self.phases
+        return self.slot(*torch.meshgrid(torch.arange(self.channels), torch.arange(side), torch.arange(side),
+                                         indexing="ij"))
 
     def pack(self, x: torch.Tensor) -> torch.Tensor:
         """Maps [..., C, 8 p, 8 p] -> values [..., size], zero off the image positions."""
