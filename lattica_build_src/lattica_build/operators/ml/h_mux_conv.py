@@ -181,23 +181,3 @@ class HomMuxConv(HomConvBase):
         out = torch.zeros(y.shape[0], output_layout.n_slots, dtype=input.dtype, device=input.device)
         out[:, output_layout.slot_map()] = y
         return out.reshape(*batch, out.shape[-1])
-
-
-class HomMuxConvBnFused(HomMuxConv):
-    """Mux convolution with BatchNorm fused into its weight and bias."""
-
-    def __init__(self, kernel_shape, image_hw,
-                 stride: Union[int, Tuple[int, int]] = (1, 1),
-                 padding: Union[int, Tuple[int, int]] = (0, 0),
-                 dilation: Union[int, Tuple[int, int]] = (1, 1),
-                 with_modswitch: bool = True,
-                 row_gap: int = 1,
-                 keep_gap: bool = False) -> None:
-        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias=True,
-                         row_gap=row_gap, keep_gap=keep_gap)
-
-    def set_data(self, weight, bias, mean, var, gamma, beta, eps: float = 1e-5,
-                 delta: float = 1.0, **kwargs) -> "HomMuxConvBnFused":
-        """Fuse Conv+BN tensors into the conv's weight and bias; the arguments are
-        HomConvBnFused.set_data's."""
-        return super().set_data(*self._fold_batch_norm(weight, bias, mean, var, gamma, beta, eps, delta))

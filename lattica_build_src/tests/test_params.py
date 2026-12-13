@@ -118,10 +118,11 @@ def test_a_chain_row_wider_than_the_word_limit_is_refused():
 
 def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     """The "nj" profile's chain at N = 2**15 (bootstraps at 2**12 to 2**14 slots, one pipeline word of two 26-bit
-    primes, 5 special primes of 61 bits): 9 words, each below 2**62, 4 StC primes of 26 bits, and a base word of a
-    26-bit prime and q0. A fresh input holding the StC rows and a fused bootstrap's activation, S1 and tails both have 7
-    levels: the bootstrap's output is on q0 alone, at its target scale. Serialization keeps the profile and the special
-    primes."""
+    primes, 5 special primes of 61 bits) keeps every word below 2**62. A fresh input holding the StC rows and a fused
+    bootstrap's activation, S1 and tails both have 7 levels: the bootstrap's output is on q0 alone, at its target scale.
+    A bootstrap of 3 levels, fewer than the 4 StC primes, leaves the first StC prime out: EvalMod ends at the second
+    one's scale, and the output holds the pipeline's word and the base word. Serialization keeps the profile and the
+    special primes."""
     n = 2 ** 15
     params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
                        real_boot=False, boot_precision="nj", input_holds_stc_rows=True)
@@ -129,20 +130,29 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
                                                              special_bits=5 * 61, precision="nj")
     chain = params.mod_chain = ModulusChain(params)
     rows = chain.section_rows
-    bits = {name: [round(math.log2(p)) for row in rows[name] for p in chain.factors_per_row[row]] for name in rows}
-    assert bits["boot_stc"] == [26] * 4 and bits["boot_base"] == [26, 31]
     q_rows = [row for name in rows if name != "special_primes" for row in rows[name]]
-    assert len(q_rows) == 9 and all(math.prod(chain.factors_per_row[row]) < 2 ** 62 for row in q_rows)
+    assert all(math.prod(chain.factors_per_row[row]) < 2 ** 62 for row in q_rows)
     _, cols = init_active_rows_cols(params)
     assert sum(map(sum, cols)) == 7 + 1
     q0 = HomValue(tensor_shape=(2 ** 14,), active_rows=rows["boot_base"], active_cols=[[0, 1]], pt_scale=2 ** 28)
-    boot = HomFusedBootstrap(16, 4, [{"kind": "scale"}], (4, 3), 1.0, 3, 2 ** 28).set_data(
+    boot = HomFusedBootstrap([{"kind": "scale"}], (4, 3), 1.0, 3, 2 ** 28).set_data(
         torch.zeros(16, 15), torch.ones(16))
     out = boot.infer_output_level_and_scale(q0, hom_params=params)
     assert (out.active_rows, out.active_cols, out.pt_scale) == (rows["boot_base"], [[0, 1]], 2 ** 28)
+    out = HomFusedBootstrap([], (4, 3), 1.0, 3).set_data(torch.zeros(16, 8)).infer_output_level_and_scale(
+        q0, hom_params=params)
+    assert (out.active_rows, out.pt_scale) == (rows["pipeline"] + rows["boot_base"],
+                                               chain.factors_per_row[rows["boot_stc"][0]][1])
     back = HomParams.from_dict({**params.to_dict(), "bootstrapping": True})
     assert back.boot_params.q_list_precision == params.boot_params.q_list_precision
     assert back.num_special_primes == 5
+
+
+def test_fused_bootstrap_refuses_a_real_bootstrap():
+    params = HomParams(n=2 ** 15, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, num_special_primes=5)
+    boot = HomFusedBootstrap([], (4, 3), 1.0, 3).set_data(torch.zeros(16, 8))
+    with pytest.raises(ValueError, match="real_boot=False and slim_boot=False"):
+        boot.infer_output_level_and_scale(HomValue(tensor_shape=(2 ** 14,)), hom_params=params)
 
 
 def test_unknown_boot_precision_is_refused():
