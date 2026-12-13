@@ -92,10 +92,10 @@ class BootPrecision:
     stc_scale: int
     per_n_slots: dict[int, SlotCountParams]
     lcr_min_special_bits: int
-    eval_mod_rows: tuple[tuple[int, ...], ...]
-    double_angle_rows: tuple[tuple[int, ...], ...]
-    exit_stc_scale: int
     sparse_secret_hw: int
+    eval_mod_rows: tuple[tuple[int, ...], ...] | None = None
+    double_angle_rows: tuple[tuple[int, ...], ...] | None = None
+    exit_stc_scale: int | None = None
     base_host_bits_without_exits: int | None = None
     stc_primes: int | None = None
 
@@ -120,7 +120,7 @@ BOOT_PRECISIONS = {
     # precision, and log_delta is the smallest that keeps the sine invertible on inputs a little above 1 in magnitude: D
     # sin(2 pi m / D) / (2 pi) increases on |m| < D / 4, so D = 2**3 covers |m| < 2, where 2**2 stops at 1. No slot
     # count has an exit scale: EvalMod has one 31-bit prime per level, two to a word, and the fused bootstrap aims
-    # EvalMod's end at its activation's first prime. So the exit layout's fields are unused. q0 has 31 bits too. The StC
+    # EvalMod's end at its activation's first prime. q0 has 31 bits too. The StC
     # section has 4 primes of 26 bits, the pipeline scale, rather than one per DFT level: with a pipeline word of two
     # 26-bit primes and the 26-bit prime the base word holds before q0, a fused bootstrap has 7 levels after EvalMod, a
     # degree-12 activation (4), S1 in two levels and one for the linear layers, and its output is on q0, the next
@@ -135,8 +135,7 @@ BOOT_PRECISIONS = {
         12: SlotCountParams((4, 5, 3), 31, 3, None, None),
         13: SlotCountParams((4, 5, 4), 31, 3, None, None),
         14: SlotCountParams((4, 5, 5), 31, 3, None, None),
-    }, lcr_min_special_bits=100, eval_mod_rows=(), double_angle_rows=(), exit_stc_scale=26, sparse_secret_hw=30,
-        base_host_bits_without_exits=26, stc_primes=4),
+    }, lcr_min_special_bits=100, sparse_secret_hw=30, base_host_bits_without_exits=26, stc_primes=4),
 }
 
 

@@ -1,7 +1,7 @@
-"""ResNet-20 at N = 2**15 with every ReLU inside a bootstrap: resnet20's graph with osmr/pytorchcv's weights (94.03% on
-the CIFAR-10 test set) and per-channel deltas, on the "nj" chain. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU in its SlotsToCoefs, so
-the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv and its ReLU run without
-a bootstrap, on the input's levels."""
+"""ResNet-20 at N = 2**15 with every ReLU inside a bootstrap: resnet20's graph with osmr/pytorchcv's weights and
+per-channel deltas, on the "nj" chain. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that
+ReLU in its SlotsToCoefs, so the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first
+conv and its ReLU run without a bootstrap, on the input's levels."""
 import json
 from pathlib import Path
 
