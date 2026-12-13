@@ -263,5 +263,7 @@ def init_levels_after_bootstrap(input, hom_params):
     if hom_params.slim_boot:
         rows += mod_chain.section_rows["boot_stc"]
     rows += mod_chain.section_rows["boot_base"]
-    return input.make_copy(active_rows=mod_chain.full_active_rows[rows].tolist(),
-                           active_cols=mod_chain.full_active_cols[rows].tolist())
+    return input.make_copy(
+        active_rows=mod_chain.full_active_rows[rows].tolist(),
+        active_cols=mod_chain.full_active_cols[rows].tolist()
+    )

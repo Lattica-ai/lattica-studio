@@ -1,5 +1,6 @@
 """See `operators/ml/README.md` for usage details."""
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -45,6 +46,14 @@ class NjLayout:
     phases: int
     dense: bool = False
 
+    @classmethod
+    def of_size(cls, channels: int, size: int, dense: bool = False) -> "NjLayout":
+        """The layout, padded or dense, of a map of `channels` channels in `size` values."""
+        layout = cls(channels, math.isqrt((2 if dense else 1) * size // (channels * SLICE)), dense)
+        if layout.size != size:
+            raise ValueError(f"{size} values do not hold {channels} channels at a whole number of phases")
+        return layout
+
     @property
     def size(self) -> int:
         return self.channels * self.phases ** 2 * SLICE // (2 if self.dense else 1)
@@ -54,13 +63,17 @@ class NjLayout:
         """The shape of the map's values as ciphertexts hold them: x and y for a padded map, one for a dense one."""
         return (self.size,) if self.dense else (2, self.size // 2)
 
+    def slot(self, channel, row, column):
+        """The position of each (channel, row, column); takes ints or index arrays, numpy or torch."""
+        p = self.phases
+        py, row_step = (p // 2, SUB) if self.dense else (p, ROW)
+        return ((channel * py + row % py) * p + column % p) * SLICE + (row // py) * row_step + column // p
+
     def slot_map(self) -> torch.Tensor:
         """[C, 8 p, 8 p] position of each map entry."""
-        p, side = self.phases, SUB * self.phases
-        py, row_step = (p // 2, SUB) if self.dense else (p, ROW)
-        channel, row, column = torch.meshgrid(torch.arange(self.channels), torch.arange(side), torch.arange(side),
-                                              indexing="ij")
-        return ((channel * py + row % py) * p + column % p) * SLICE + (row // py) * row_step + column // p
+        side = SUB * self.phases
+        return self.slot(*torch.meshgrid(torch.arange(self.channels), torch.arange(side), torch.arange(side),
+                                         indexing="ij"))
 
     def pack(self, x: torch.Tensor) -> torch.Tensor:
         """Maps [..., C, 8 p, 8 p] -> values [..., size], zero off the image positions."""
@@ -116,46 +129,47 @@ def on_batch_axes(cls):
 
 @on_batch_axes
 class HomNjConv(HomOp):
-    """A convolution with zero padding kernel // 2 and the given stride from a map in NjLayout(., phases, dense) to one
-    in NjLayout(., phases // stride, dense), from one ciphertext of n_slots values to the output map's.
+    """A convolution with zero padding kernel // 2 and the given stride from a map in NjLayout at p phases to one at
+    p / stride, both padded or both dense, from one ciphertext of n_slots values to the output map's.
 
-    Input: the first n_slots values (natural order) of a map in the layout, which hold its first channels; the conv
+    data: weight [out_channels, in_channels, kernel, kernel] and bias [out_channels].
+    Input: the first n_slots values (natural order) of a map in NjLayout, which hold its first channels; the conv
     reads the first in_channels of them. Output: the out_channels-channel map's values (natural order) in its
-    layout's slots_shape: two parts (2, n_slots) for a padded layout, (n_slots,) for a dense one. An output position
-    off the image is zero.
-    data: weight [out_channels, in_channels, kernel, kernel] and bias [out_channels]. One level; the scale is kept.
+    layout's slots_shape: a padded map's 2 n_slots values as two parts, (2, n_slots), or a dense map's n_slots values
+    as (n_slots,). The output's size sets the output map's phases. An output position off the image is zero. One
+    level; the scale is kept.
 
     Args:
-        in_channels: Channels the conv reads.
-        out_channels: Channels of the output map.
-        kernel: Kernel size.
-        phases, dense: The input map's NjLayout.
+        dense: The maps are in the dense NjLayout.
         stride: The conv's stride.
     """
 
     OP_TYPE = HomOpType.NjConv
 
-    def __init__(self, in_channels: int, out_channels: int, kernel: int, phases: int, dense: bool = False,
-                 stride: int = 1) -> None:
+    def __init__(self, dense: bool = False, stride: int = 1) -> None:
         super().__init__()
-        self.in_channels = in_channels
-        self.out_channels = out_channels
-        self.kernel = kernel
-        self.phases = phases
         self.dense = dense
         self.stride = stride
 
     def own_axes(self):
         return 1
 
+    def _output_layout(self, n_slots: int) -> NjLayout:
+        """The output map's layout: its out_channels channels fill the slots_shape of n_slots slots."""
+        out_channels = self._require_clear_data()[0].shape[0]
+        return NjLayout.of_size(out_channels, n_slots if self.dense else 2 * n_slots, self.dense)
+
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
-        shape = NjLayout(self.out_channels, self.phases // self.stride, self.dense).slots_shape
-        if input.tensor_shape != (n_slots,) or shape[-1] != n_slots \
-                or NjLayout(self.in_channels, self.phases, self.dense).size > n_slots:
-            raise ValueError(f"HomNjConv maps {self.in_channels} channels of {n_slots} values to {self.out_channels} "
-                             f"channels of {shape} values at {self.phases} phases; the input is {input.tensor_shape}")
-        return input.make_copy(tensor_shape=shape, n_axis=len(shape) - 1)
+        if input.tensor_shape != (n_slots,):
+            raise ValueError(f"HomNjConv takes the first n_slots values of a map as (n_slots,); got "
+                             f"{input.tensor_shape}")
+        in_channels = self._require_clear_data()[0].shape[1]
+        output = self._output_layout(n_slots)
+        phases = output.phases * self.stride
+        if NjLayout(in_channels, phases, self.dense).size > n_slots:
+            raise ValueError(f"HomNjConv reads {in_channels} channels at {phases} phases from {n_slots} values")
+        return input.make_copy(tensor_shape=output.slots_shape, n_axis=len(output.slots_shape) - 1)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         return infer_optional_modswitch(hom_params, input, with_modswitch=True, rows_budget=None, op_scale_up=None)
@@ -163,8 +177,10 @@ class HomNjConv(HomOp):
     def forward_clear(self, input):
         weight, bias = (tensor.to(input) for tensor in self._require_clear_data())
         n_slots = input.shape[-1]
-        out = NjLayout(self.out_channels, self.phases // self.stride, self.dense)
-        channels = n_slots // NjLayout(1, self.phases, self.dense).size
-        x = NjLayout(channels, self.phases, self.dense).unpack(input)[:self.in_channels]
-        y = functional.conv2d(x[None], weight, bias, stride=self.stride, padding=self.kernel // 2)[0]
-        return out.pack(y).reshape(out.slots_shape)
+        out_channels, in_channels, kernel, _ = weight.shape
+        output = self._output_layout(n_slots)
+        phases = output.phases * self.stride
+        # the channels that the first n_slots values hold
+        x = NjLayout(n_slots // NjLayout(1, phases, self.dense).size, phases, self.dense).unpack(input)[:in_channels]
+        y = functional.conv2d(x[None], weight, bias, stride=self.stride, padding=kernel // 2)[0]
+        return output.pack(y).reshape(output.slots_shape)

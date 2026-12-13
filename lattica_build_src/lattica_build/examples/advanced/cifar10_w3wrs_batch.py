@@ -101,7 +101,7 @@ class Pipeline(w3wrs.Pipeline):
     def build_pipeline(self):
         self._model = self._load_model()
         scale, shift = resnet20._normalization(self.pack_image)
-        dims = (self.BATCH, resnet20.SUBRING_SLOTS)
+        dims = (self.BATCH, scale.shape[-1])
         return HomomorphicPipeline(
             client_pre=[HomConstMul(dims=dims).set_data(scale.repeat(self.BATCH, 1)),
                         HomConstAdd(dims=dims).set_data(shift.repeat(self.BATCH, 1))],

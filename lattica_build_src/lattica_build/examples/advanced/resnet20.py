@@ -1,8 +1,13 @@
+"""ResNet-20 on CIFAR-10 at N = 2**15 with every ReLU inside a bootstrap, on the "nj" chain, with osmr/pytorchcv's
+weights and per-channel deltas. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU
+in its SlotsToCoefs, so the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv
+and its ReLU run without a bootstrap, on the input's levels."""
 import json
 import pickle
 import random
+from dataclasses import dataclass
 from pathlib import Path
-import numpy as np
+
 import torch
 
 from lattica_build.base_classes.hom_op import HomOp
@@ -12,35 +17,44 @@ from lattica_build.base_classes.pipeline_wrapper import PipelineWrapper
 from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.client_ops import Softmax
-from lattica_build.operators.fhe.h_bootstrap import Bootstrap
-from lattica_build.operators.ml.h_mux_conv import HomMuxConv, HomMuxConvBnFused, MuxLayout
-from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
+from lattica_build.operators.composite.module_list import ModuleListHomOp
+from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+from lattica_build.operators.ml.h_conv import HomConvBase
+from lattica_build.operators.ml.h_linear import HomLinear
+from lattica_build.operators.ml.h_nj_conv import SUB, HomNjConv, NjLayout, bit_reverse_slices
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.shape.h_slice import HomSlice
-from lattica_build.operators.slots.h_sum_slots import HomSumSlots
+from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS
 from lattica_build.params.params import HomParams
 
-N = 2 ** 16
-SUBRING_SLOTS = 2 ** 14                      # stem tile = 32*32*16 = 16384 < N/2
-PT_SCALE = 2 ** 30
-Q_LIST_PRECISION = ((60, 30),) * 3 + ((30,),)   # 7 levels after each bootstrap
-N_SPECIAL_PRIMES = 9
-RELU_DEG = 63                                # 6 levels on the tree; relu(6) + conv(1) = 7 exactly
-STEM_CHANNELS = 16                           # RGB (3) zero-padded up to 16 channels
-
-# Per-stage map (C, H, W) after the stage's downsampling.
-STEM_LAYOUT = (16, 32, 32)
-LAYER_IN = {1: (16, 32, 32), 2: (16, 32, 32), 3: (32, 16, 16)}
-
-LAYER_OUT = {1: (16, 32, 32), 2: (32, 16, 16), 3: (64, 8, 8)}
-
-
-# ReLU-domain scaling folded into each conv's BN affine (per block, per conv).
-DELTA_INITIAL = 0.1806
-DELTAS = [
-    [[0.1722, 0.1310], [0.1973, 0.1273], [0.2429, 0.1275]],   # layer 1
-    [[0.1906, 0.1232], [0.3359, 0.1161], [0.2869, 0.0893]],   # layer 2
-    [[0.2563, 0.1762], [0.2739, 0.1279], [0.2108, 0.0348]],   # layer 3
-]
+N = 2 ** 15
+PT_SCALE = 2 ** 26
+# One word of two 26-bit primes. With the "nj" profile's 4 StC primes and the 26-bit prime of its base word, a
+# bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and the convolutions. The input has the
+# same 7: the first conv, its ReLU (4), S1 in one level and the convolutions.
+Q_LIST_PRECISION = ((52, 26),)
+# 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
+N_SPECIAL_PRIMES = 5
+# The maps of layers 1 and 3 (32 x 32 and 8 x 8), where the first conv and the head pack their values. Layer 1's is
+# dense, half the values of a padded one: its 3 x 3 convolutions read, past a row's end, a pixel of another row in
+# place of a zero. The graph runs on the transposed image with transposed kernels, which gives the same logits and
+# puts those reads on the columns' ends.
+LAYOUTS = {1: NjLayout(16, 4, dense=True), 3: NjLayout(64, 1)}
+DATA = Path(__file__).parent / "data"
+# The ReLUs, per position ("stem", "L{layer}B{block}r{1|2}") and per channel c. No labels and no training: every fit
+# follows only the inputs the channel sees on the 45,000 CIFAR-10 training images that are not held out.
+# - "delta": per position, the scale delta_c = 1 / (the channel's largest |y| on those images), which the conv before
+#   the ReLU folds in, so the ReLU's input is u = delta_c y.
+# - "stem": the first ReLU, which runs without a bootstrap: the Chebyshev coefficients (T0, T2, ..., T14) of an even
+#   degree-14 polynomial for |u|, a least-squares fit on the channel's recorded inputs plus 1e-3 of a uniform weight
+#   over [0, 1.3], which keeps it bounded a little beyond the largest input.
+# - "L{layer}B{block}r{1|2}": the Chebyshev coefficients (degree 12, on t = s / s_max) of a polynomial A_c(s) ~
+#   max(0, u), where s = D sin(2 pi u / D) / (2 pi) is what EvalMod returns for u (D = 2**log_delta): the inverse sine
+#   and the ReLU in one polynomial. A_c = (o + q_c) / 2, with o an odd degree-11 least-squares fit of the inverse sine
+#   u(s) on [-s_max, s_max] and q_c an even degree-12 least-squares fit of |u(s)| on the channel's recorded inputs,
+#   plus 1e-3 of a uniform weight over [0, s_max]; s_max is the sine of 1.3.
+RELU = json.loads((DATA / "resnet20_relu_per_channel_deg12_folded.json").read_text())
 
 # The official CIFAR-10 test batch, and the normalization the model was trained with.
 CIFAR_BATCH = Path(__file__).parent / "data" / "cifar10_test_batch"
@@ -52,9 +66,139 @@ CIFAR10_CLASSES = ('airplane', 'automobile', 'bird', 'cat', 'deer',
 N_CLASSES = len(CIFAR10_CLASSES)
 
 
-def stem_layout() -> MuxLayout:
-    """The slot of every channel of every pixel of the image the client packs."""
-    return MuxLayout(*STEM_LAYOUT, SUBRING_SLOTS)
+@dataclass(frozen=True)
+class Relus:
+    """Every ReLU of a model, per position ("stem", "L{layer}B{block}r{1|2}"). deltas[name]: per channel c, the scale
+    delta_c that the conv before the ReLU folds in, so that the ReLU reads u = delta_c y. stem: [channels, terms], per
+    channel the Chebyshev series in u that the stem's ReLU evaluates. blocks[name]: [channels, terms], per channel the
+    Chebyshev coefficients on t = s / s_max of A_c(s) ~ max(0, u), where s = D sin(2 pi u / D) / (2 pi) is what EvalMod
+    returns (D = 2**log_delta)."""
+    deltas: dict[str, torch.Tensor]
+    stem: torch.Tensor
+    blocks: dict[str, torch.Tensor]
+    log_delta: int
+    s_max: float
+
+    @classmethod
+    def from_json(cls, path):
+        """The ReLUs of a JSON table whose keys are the field names."""
+        table = json.loads(path.read_text())
+        tensor = lambda values: torch.tensor(values, dtype=torch.float64)
+        return cls({name: tensor(d) for name, d in table["deltas"].items()}, tensor(table["stem"]),
+                   {name: tensor(c) for name, c in table["blocks"].items()}, table["log_delta"], table["s_max"])
+
+
+def _least_squares_relus():
+    """RELU's deltas and block polynomials, and at the stem (u + |u|) / 2 with |u| RELU's fit for the channel."""
+    stem = torch.zeros(LAYOUTS[1].channels, 15, dtype=torch.float64)
+    stem[:, ::2] = torch.tensor(RELU["stem"], dtype=torch.float64) / 2
+    stem[:, 1] += 0.5
+    deltas = {name: torch.tensor(delta, dtype=torch.float64) for name, delta in RELU["delta"].items()}
+    blocks = {name: torch.tensor(RELU[name], dtype=torch.float64) for name in deltas if name != "stem"}
+    return Relus(deltas, stem, blocks, RELU["log_delta"], RELU["s_max"])
+
+
+def _conv(conv, bn, delta_out, delta_in):
+    """A conv as a tail, and its weight and bias with its batch norm folded in, from delta_in times its input map to
+    delta_out times its output, one delta per channel: the units the ReLUs work in."""
+    weight, mean, var, gamma, beta = (t.detach().double() for t in (conv.weight.transpose(-1, -2), bn.running_mean,
+                                                                     bn.running_var, bn.weight, bn.bias))
+    weight, bias = HomConvBase._fold_batch_norm(weight, None, mean, var, gamma, beta, bn.eps, delta_out)
+    tail = {"kind": "conv", "stride": conv.stride[0]}
+    return tail, [weight / delta_in[None, :, None, None], bias]
+
+
+def _block_input_tails(relus, layer, block, model_block, delta_in):
+    """The tails, with their data, of the ReLU before a block, whose delta is delta_in: the block's first conv, into
+    the units of the block's first ReLU, and its shortcut, a conv where it downsamples, else the identity, into those
+    of its second ReLU."""
+    delta1, delta2 = (relus.deltas[f"L{layer}B{block}r{r}"] for r in (1, 2))
+    tail, data = _conv(model_block.conv1, model_block.bn1, delta1, delta_in)
+    if model_block.downsample is None:
+        return [tail, {"kind": "scale"}], data + [delta2 / delta_in]
+    shortcut, shortcut_data = _conv(*model_block.downsample, delta2, delta_in)
+    return [tail, shortcut], data + shortcut_data
+
+
+class _Stem(HomOp):
+    """The first conv and its ReLU without a bootstrap: on the image's values, the conv with the first delta folded in,
+    the ReLU per value, relus.stem's series for the channel, then the first block's tails, which put their output at
+    message_scale."""
+
+    def __init__(self, model, first_block, relus, message_scale):
+        super().__init__()
+        layout = LAYOUTS[1]
+        delta = relus.deltas["stem"]
+        self.conv = HomNjConv(layout.dense).set_data(
+            *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
+        terms = relus.stem.shape[1]
+        values = torch.stack([layout.pack_channels(relus.stem[:, k]) for k in range(terms)], dim=-1)
+        values = values.reshape(*layout.slots_shape, terms)
+        self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
+        tails, data = _block_input_tails(relus, 1, 1, first_block, delta)
+        self.slots_to_coefs = HomFusedSlotsToCoefs(tails, (7,), "natural", message_scale,
+                                                   layout.dense).set_data(*data)
+
+    def forward(self, x: HomValue) -> HomValue:
+        return self.slots_to_coefs(self.relu(self.conv(x)))
+
+
+class _Block(HomOp):
+    """A residual block, on its first conv's output and its shortcut stacked: the first ReLU's bootstrap runs the
+    second conv, the shortcut is added, and the second ReLU's bootstrap runs the next block's tails (after the last
+    block, none: it returns the ReLU's values). Each bootstrap evaluates its ReLU's folded polynomial per channel,
+    with its S1 in s1_levels, and its tails put their output at message_scale."""
+
+    def __init__(self, layer, block, model_block, next_tails, relus, s1_levels, message_scale):
+        super().__init__()
+        name1, name2 = (f"L{layer}B{block}r{r}" for r in (1, 2))
+        dense = layer == 1 and LAYOUTS[1].dense
+        conv2, data = _conv(model_block.conv2, model_block.bn2, relus.deltas[name2], relus.deltas[name1])
+        self.relu1 = HomFusedBootstrap([conv2], s1_levels, relus.s_max, relus.log_delta, message_scale,
+                                       dense).set_data(relus.blocks[name1], *data)
+        tails, data = next_tails
+        # layer 2's convolutions read layer 1's last map in the padded layout
+        padded_tails = dense and any(tail.get("stride") == 2 for tail in tails)
+        self.relu2 = HomFusedBootstrap(tails, s1_levels, relus.s_max, relus.log_delta,
+                                       message_scale if tails else None, dense, padded_tails).set_data(
+            relus.blocks[name2], *data)
+
+    def forward(self, x: HomValue) -> HomValue:
+        return self.relu2(self.relu1(x[0]) + x[1])
+
+
+def _head(model, relus):
+    """Average pooling and the FC in one HomLinear on the last ReLU's values (S1 order), which are delta_c times
+    channel c of the map: logit k sums fc.weight[k, c] / (64 delta_c) times them, plus the FC's bias."""
+    layout = LAYOUTS[3]
+    weight = model.fc.weight.detach().double() / ((SUB * layout.phases) ** 2 * relus.deltas["L3B3r2"])
+    matrix = bit_reverse_slices(torch.stack([layout.pack_channels(row) for row in weight]))
+    return HomLinear(dims=tuple(matrix.shape)).set_data(matrix, model.fc.bias.detach().double())
+
+
+class _ResnetGraph(HomOp):
+    """The model with these ReLUs, its bootstraps' S1 in s1_levels, on the chain of the boot_precision profile."""
+
+    def __init__(self, model, relus, s1_levels, boot_precision):
+        super().__init__()
+        # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
+        message_scale = 2 ** (BOOT_PRECISIONS[boot_precision].eval_mod_scale - relus.log_delta)
+        stages = (model.layer1, model.layer2, model.layer3)
+        blocks = [(layer, block, model_block) for layer, stage in enumerate(stages, 1)
+                  for block, model_block in enumerate(stage, 1)]
+        self.stem = _Stem(model, blocks[0][2], relus, message_scale)
+        self.blocks = ModuleListHomOp(
+            _Block(layer, block, model_block,
+                   _block_input_tails(relus, *after, relus.deltas[f"L{layer}B{block}r2"]) if after else ([], []),
+                   relus, s1_levels, message_scale)
+            for (layer, block, model_block), after in zip(blocks, blocks[1:] + [None]))
+        self.head = _head(model, relus)
+
+    def forward(self, x: HomValue) -> HomValue:
+        x = self.stem(x)
+        for block in self.blocks:
+            x = block(x)
+        return self.head(x)
 
 
 def _normalization(pack_image) -> tuple[torch.Tensor, torch.Tensor]:
@@ -65,145 +209,22 @@ def _normalization(pack_image) -> tuple[torch.Tensor, torch.Tensor]:
     return pack_image(ones / (255 * std)[:, None, None]), pack_image(ones * (-mean / std)[:, None, None])
 
 
-class _ReLU(HomOp):
-    """max(0, x / delta) = x / (2 delta) + |x| / (2 delta). |x| is even, so the poly eval
-    takes it through z = T2 at half the degree; the linear term is one scalar multiply."""
-
-    def __init__(self, delta: float):
-        super().__init__()
-        self.slope = 1 / (2 * delta)
-        self.abs = HomPolyEval(func=lambda x: np.abs(x) / (2 * delta), degree=RELU_DEG)
-
-    def forward(self, x: HomValue) -> HomValue:
-        return self.abs(x) + self.slope * x   # the add writes into its first operand: the polynomial's output, at the lower level
-
-
-def make_relu(delta: float) -> HomOp:
-    return _ReLU(delta)
-
-
-def _conv_bn(conv, bn, layout, delta, *, weight=None):
-    """A mux convolution with its batch norm and the next ReLU's 1/delta folded in."""
-    _, height, width = layout
-    weight = conv.weight if weight is None else weight
-    return HomMuxConvBnFused(
-        kernel_shape=tuple(weight.shape), image_hw=(height, width),
-        stride=conv.stride, padding=conv.padding, dilation=conv.dilation,
-    ).set_data(weight, None, bn.running_mean, bn.running_var, bn.weight, bn.bias, bn.eps, delta)
-
-
-# A bootstrap sits right before each ReLU: the ReLU takes 6 of its 7 levels and the
-# next conv the last one, so every conv runs on the bottom of the chain.
-class _MuxStem(HomOp):
-    def __init__(self, model):
-        super().__init__()
-        weight = torch.zeros(STEM_LAYOUT[0], STEM_CHANNELS, 3, 3, dtype=torch.float64)
-        weight[:, :3] = model.conv1.weight
-        self.convBN = _conv_bn(model.conv1, model.bn1, STEM_LAYOUT,
-                              DELTA_INITIAL, weight=weight)
-        self.bootstrap = Bootstrap()
-        self.relu = make_relu(DELTA_INITIAL)
-
-    def forward(self, x: HomValue) -> HomValue:
-        x = self.convBN(x)
-        x = self.bootstrap(x)
-        return self.relu(x)
-
-
-class _MuxBlock(HomOp):
-    def __init__(self, model, layer, block):
-        super().__init__()
-        input_layout = LAYER_IN[layer] if block == 1 else LAYER_OUT[layer]
-        output_layout = LAYER_OUT[layer]
-        first_relu_scale, second_relu_scale = DELTAS[layer - 1][block - 1]
-        self.is_transition = model.downsample is not None
-        self.convBN1 = _conv_bn(model.conv1, model.bn1, input_layout, first_relu_scale)
-        self.bootstrap1 = Bootstrap()
-        self.relu1 = make_relu(first_relu_scale)
-        self.convBN2 = _conv_bn(model.conv2, model.bn2, output_layout, second_relu_scale)
-        if self.is_transition:
-            skip_conv, skip_bn = model.downsample
-            self.downsample = _conv_bn(skip_conv, skip_bn, input_layout, second_relu_scale)
-        else:
-            self.skip_delta = second_relu_scale
-        self.bootstrap2 = Bootstrap()
-        self.relu2 = make_relu(second_relu_scale)
-
-    def forward(self, x: HomValue) -> HomValue:
-        residual = self.convBN1(x)
-        residual = self.bootstrap1(residual)
-        residual = self.relu1(residual)
-        residual = self.convBN2(residual)
-
-        if self.is_transition:
-            shortcut = self.downsample(x)
-        else:
-            shortcut = self.skip_delta * x
-
-        x = residual + shortcut
-        x = self.bootstrap2(x)
-        return self.relu2(x)
-
-
-class _MuxLayer(HomOp):
-    def __init__(self, model, layer):
-        super().__init__()
-        self.block1 = _MuxBlock(model[0], layer, 1)
-        self.block2 = _MuxBlock(model[1], layer, 2)
-        self.block3 = _MuxBlock(model[2], layer, 3)
-
-    def forward(self, x: HomValue) -> HomValue:
-        x = self.block1(x)
-        x = self.block2(x)
-        x = self.block3(x)
-        return x
-
-
-class _MuxHead(HomOp):
-    def __init__(self, model):
-        super().__init__()
-        channels, height, width = LAYER_OUT[3]
-        spatial_positions = height * width
-        # the last ReLU leaves one level, for the FC
-        # one sum per channel, over its spatial positions
-        self.avgpool = HomSumSlots(nb_cols=channels)
-        # SumSlots supplies a sum; fold the averaging factor into the FC weights.
-        fc_weights = model.fc.weight.reshape(10, channels, 1, 1)
-        self.fc = HomMuxConv(kernel_shape=(10, channels, 1, 1), image_hw=(1, 1), padding=(0, 0), bias=True).set_data(
-            weight=fc_weights / spatial_positions, bias=model.fc.bias)
-
-    def forward(self, x: HomValue) -> HomValue:
-        x = self.avgpool(x)
-        return self.fc(x)
-
-
-class _MuxResnetGraph(HomOp):
-    def __init__(self, model):
-        super().__init__()
-        self.stem = _MuxStem(model)
-        self.layer1 = _MuxLayer(model.layer1, 1)
-        self.layer2 = _MuxLayer(model.layer2, 2)
-        self.layer3 = _MuxLayer(model.layer3, 3)
-        self.head = _MuxHead(model)
-
-    def forward(self, x: HomValue) -> HomValue:
-        x = self.stem(x)
-        x = self.layer1(x)
-        x = self.layer2(x)
-        x = self.layer3(x)
-        return self.head(x)
-
-
 class Pipeline(PipelineWrapper):
+    RELUS = _least_squares_relus()
+    S1_LEVELS = (4, 3)
+    BOOT_PRECISION = "nj"
+    # chenyaofo's cifar10_resnet20 architecture with osmr/pytorchcv's resnet20_cifar10 weights (MIT), keys renamed
+    WEIGHTS = DATA / "resnet20_cifar10_pytorchcv.pt"
+
     def _load_model(self):
-        model = torch.hub.load("chenyaofo/pytorch-cifar-models", "cifar10_resnet20",
-                               pretrained=True, verbose=False)
+        model = torch.hub.load("chenyaofo/pytorch-cifar-models", "cifar10_resnet20", pretrained=False, verbose=False)
+        model.load_state_dict(torch.load(self.WEIGHTS, map_location="cpu"))
         model.eval()
         return model
 
     def build_graph(self):
         """The homomorphic part of the pipeline: the network self._model on the packed, normalized image."""
-        return _MuxResnetGraph(self._model)
+        return _ResnetGraph(self._model, self.RELUS, self.S1_LEVELS, self.BOOT_PRECISION)
 
     def build_pipeline(self):
         self._model = self._load_model()
@@ -211,29 +232,23 @@ class Pipeline(PipelineWrapper):
         pipeline = HomomorphicPipeline(
             # The client normalizes the raw pixels it packed, and turns the logits into probabilities.
             client_pre=[
-                HomConstMul(dims=(SUBRING_SLOTS,)).set_data(scale),
-                HomConstAdd(dims=(SUBRING_SLOTS,)).set_data(shift),
+                HomConstMul(dims=scale.shape).set_data(scale),
+                HomConstAdd(dims=shift.shape).set_data(shift),
             ],
             hom=self.build_graph(),
-            # the FC's 1x1 output layout puts logit c at slot c
             client_post=[
                 HomSlice(dim=0, key=slice(0, N_CLASSES)),
                 Softmax(dim=-1),
             ],
-            input_shape=(SUBRING_SLOTS,),
+            input_shape=tuple(scale.shape),
         )
         pipeline.add_client_preprocessing_data(json.dumps({"labels": CIFAR10_CLASSES}).encode())
         return pipeline
 
     def build_params(self):
-        return HomParams(
-            full_q_list_precision=Q_LIST_PRECISION,
-            n=N,
-            pt_scale=PT_SCALE,
-            sk_hw=1024,
-            num_special_primes=N_SPECIAL_PRIMES,
-            n_slots=SUBRING_SLOTS,
-        )
+        return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024,
+                         num_special_primes=N_SPECIAL_PRIMES, real_boot=False, n_slots=N // 2,
+                         boot_precision=self.BOOT_PRECISION, input_holds_stc_rows=True)
 
     @staticmethod
     def load_cifar_sample(index=None):
@@ -255,10 +270,11 @@ class Pipeline(PipelineWrapper):
 
     @staticmethod
     def pack_image(image):
-        """An RGB (3, 32, 32) image as the slot vector the client encrypts."""
-        # RGB zero-padded to the stem's channels, so the stem has the layout of layer 1.
-        padded = torch.nn.functional.pad(image, (0, 0, 0, 0, 0, STEM_CHANNELS - image.shape[0]))
-        return stem_layout().pack(padded)
+        """An RGB (3, 32, 32) image as the slot vector the client encrypts: its transpose's values in LAYOUTS[1]
+        (channels zero-padded), in natural order."""
+        layout = LAYOUTS[1]
+        padded = torch.nn.functional.pad(image.transpose(-1, -2), (0, 0, 0, 0, 0, layout.channels - image.shape[0]))
+        return layout.pack(padded)
 
     def _set_example_pt(self):
         self._img, self._category = self.load_cifar_sample()
