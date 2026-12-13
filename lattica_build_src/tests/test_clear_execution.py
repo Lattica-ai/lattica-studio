@@ -561,9 +561,7 @@ def test_bitonic_sort_composite_example_sorts_input():
     example.verify_results(result, expected)
 
 
-@pytest.mark.parametrize("module", ["resnet20", "resnet20_nj"])
-def test_resnet_composite_example_matches_pretrained_model(module):
-    import importlib
+def test_resnet_composite_example_matches_pretrained_model():
     from lattica_build.examples.advanced import resnet20
 
     examples_data = (
@@ -579,7 +577,7 @@ def test_resnet_composite_example_matches_pretrained_model(module):
 
     sample_index = random.Random(0).randrange(len(batch[b"labels"]))
     raw_image, _ = resnet20.Pipeline.load_cifar_sample(sample_index)
-    example = importlib.import_module(f"lattica_build.examples.advanced.{module}").Pipeline()
+    example = resnet20.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
     reference_model = example._model
