@@ -26,14 +26,14 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     degree first, then the tails' tensors as HomFusedSlotsToCoefs takes them. Output: as HomFusedSlotsToCoefs's.
     Levels: after EvalMod the ciphertext holds the StC rows, the pipeline's and the base word; the activation's levels,
     then (with tails) one per S1 level and one for the tails come from those rows in order. EvalMod ends at the scale
-    of the activation's first prime, which the output keeps unless target_output_scale sets it.
+    of the activation's first prime. Without tails the output keeps it; with tails it is target_output_scale.
 
     Args:
         tails: The tails, as HomFusedSlotsToCoefs's; [] for the activation's values.
         s1_levels: S1's stage counts per level, as HomFusedSlotsToCoefs's.
         activation_bound: The bound on |s| that t = s / activation_bound keeps in [-1, 1].
         log_delta: The chain's log_delta for the input's slot count: the bootstrap's headroom q0 / |m| in bits.
-        target_output_scale: The output's scale; None keeps the activation's.
+        target_output_scale: The tails' output scale: required with tails, None without.
     """
 
     OP_TYPE = HomOpType.FusedBootstrap
@@ -41,6 +41,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int,
                  target_output_scale: int | None = None) -> None:
         super(HomFusedSlotsToCoefs, self).__init__()   # no input_order: the input is coefficient-encoded
+        if bool(tails) != (target_output_scale is not None):
+            raise ValueError("HomFusedBootstrap takes a target_output_scale with tails and none without")
         self.tails = tails
         self.s1_levels = tuple(s1_levels)
         self.activation_bound = activation_bound

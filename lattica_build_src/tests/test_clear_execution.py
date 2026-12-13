@@ -752,7 +752,7 @@ def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_or
 def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     """The activation per channel on t = s / bound, s = D sin(2 pi m / D) / (2 pi) for each value m: with a stride-2
     conv as the tail, the output is the conv of the activation's map; without tails, the activation's values in S1
-    order."""
+    order. A target output scale is required with tails and refused without them."""
     from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
     from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
 
@@ -767,8 +767,12 @@ def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(4, generator=generator, dtype=torch.float64)
     tails = [{"kind": "conv", "stride": 2}]
-    out = HomFusedBootstrap(tails, (4, 3), bound, log_delta).set_data(activation, weight, bias)(coefficient_encoded)
+    out = HomFusedBootstrap(tails, (4, 3), bound, log_delta, 2 ** 28).set_data(activation, weight, bias)(
+        coefficient_encoded)
     expected = torch.nn.functional.conv2d(activated[None], weight, bias, stride=2, padding=1)[0]
     torch.testing.assert_close(NjLayout(4, 1).unpack(torch.cat((out.real, out.imag))), expected)
     out = HomFusedBootstrap([], (4, 3), bound, log_delta).set_data(activation)(coefficient_encoded)
     torch.testing.assert_close(out, bit_reverse_slices(layout.pack(activated)))
+    for tails, scale in (([], 2 ** 28), ([{"kind": "conv", "stride": 2}], None)):
+        with pytest.raises(ValueError, match="target_output_scale with tails"):
+            HomFusedBootstrap(tails, (4, 3), bound, log_delta, scale)
