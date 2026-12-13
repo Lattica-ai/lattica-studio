@@ -5,7 +5,7 @@ import torch.nn.functional as functional
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.operators.ml.h_nj_conv import SLICE, SUB, NjLayout, bit_reverse_slices
+from lattica_build.operators.ml.h_nj_conv import SUB, NjLayout, bit_reverse_slices
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
@@ -16,17 +16,17 @@ class HomFusedSlotsToCoefs(HomOp):
     {"kind": "conv", "stride"} (zero padding kernel // 2) or {"kind": "scale"} (channel c times scale[c]). S1, the
     StC's first log2(SLICE) stages, acts inside each slice and runs once for all the tails.
 
-    Input: the 2 n_slots values of a map in NjLayout(C, in_phases), C = 2 n_slots / (in_phases**2 SLICE), as
-    (2, n_slots), in input_order "natural" or "s1"; the values off the image positions are ignored. data: per tail, in
-    order, a conv's weight [out_channels, C, kernel, kernel] and bias [out_channels], or a scale's [C].
-    Output: per tail, its map in NjLayout(out_channels, in_phases / stride) (a scale's: the input's), as a value of
+    Input: the 2 n_slots values of a map in NjLayout(C, p), as (2, n_slots), in input_order "natural" or "s1"; the
+    values off the image positions are ignored. data: per tail, in order, a conv's weight
+    [out_channels, C, kernel, kernel] and bias [out_channels], or a scale's [C]. C comes from the first tail's tensor,
+    and p from C and the 2 n_slots values.
+    Output: per tail, its map in NjLayout(out_channels, p / stride) (a scale's: the input's), as a value of
     n_out slots for its 2 n_out values: in the clear, x + i y with x the first n_out values and y the others (natural
     order), zero off the image positions (the ciphertext holds other values there, which the next fused op leaves
     out). One tail gives that value, several give them stacked on a new first axis.
     Levels: one per S1 level and one for the tails; the output is at target_output_scale.
 
     Args:
-        in_phases: The input map's phase count.
         tails: The tails, as above.
         s1_levels: S1's stage counts per level, first applied first, summing to log2(SLICE).
         input_order: "natural" or "s1" (NjLayout).
@@ -35,12 +35,10 @@ class HomFusedSlotsToCoefs(HomOp):
 
     OP_TYPE = HomOpType.FusedSlotsToCoefs
 
-    def __init__(self, in_phases: int, tails: list[dict], s1_levels, input_order: str,
-                 target_output_scale: int) -> None:
+    def __init__(self, tails: list[dict], s1_levels, input_order: str, target_output_scale: int) -> None:
         super().__init__()
         if input_order not in ("natural", "s1"):
             raise ValueError(f"input_order must be 'natural' or 's1'; got {input_order!r}")
-        self.in_phases = in_phases
         self.tails = tails
         self.s1_levels = tuple(s1_levels)
         self.input_order = input_order
@@ -51,11 +49,17 @@ class HomFusedSlotsToCoefs(HomOp):
         data = iter(data)
         return [(tail, (next(data), next(data)) if tail["kind"] == "conv" else (next(data),)) for tail in self.tails]
 
-    def _tails_output(self, input: HomValue, n_in: int, data) -> HomValue:
-        """The tails' coefficient-encoded outputs from a map of 2 n_in values, data their tensors in order: one value
-        of n_out slots, or several stacked. A conv outputs its weight's out_channels at in_phases / stride phases."""
-        n_out = {NjLayout(tensors[0].shape[0], self.in_phases // tail["stride"]).size // 2 if tail["kind"] == "conv"
-                 else n_in for tail, tensors in self._tail_tensors(data)}
+    def _input_layout(self, size: int, data) -> NjLayout:
+        """The layout of the tails' input map of `size` values, data their tensors in order: its channels are those
+        the first tail reads."""
+        (tail, tensors), *_ = self._tail_tensors(data)
+        return NjLayout.of_size(tensors[0].shape[1] if tail["kind"] == "conv" else tensors[0].shape[0], size)
+
+    def _tails_output(self, input: HomValue, layout: NjLayout, data) -> HomValue:
+        """The tails' coefficient-encoded outputs from a map in `layout`, data their tensors in order: one value of
+        n_out slots, or several stacked. A conv outputs its weight's out_channels at phases / stride."""
+        n_out = {NjLayout(tensors[0].shape[0], layout.phases // tail["stride"]).size // 2 if tail["kind"] == "conv"
+                 else layout.size // 2 for tail, tensors in self._tail_tensors(data)}
         if len(n_out) != 1:
             raise ValueError(f"the tails of one op must output maps of the same size; got {sorted(n_out)} slots")
         n_out = n_out.pop()
@@ -85,7 +89,8 @@ class HomFusedSlotsToCoefs(HomOp):
         if input.tensor_shape != (2, n_slots):
             raise ValueError(f"HomFusedSlotsToCoefs takes the values of its input map as (2, n_slots); got "
                              f"{input.tensor_shape}")
-        return self._tails_output(input, n_slots, self._data())
+        data = self._data()
+        return self._tails_output(input, self._input_layout(2 * n_slots, data), data)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         output = infer_modswitch_by_num_levels(hom_params, input, num_levels=len(self.s1_levels) + 1, rows_budget=None)
@@ -95,5 +100,5 @@ class HomFusedSlotsToCoefs(HomOp):
         values = input.reshape(-1)
         if self.input_order == "s1":
             values = bit_reverse_slices(values)
-        layout = NjLayout(values.shape[-1] // (self.in_phases ** 2 * SLICE), self.in_phases)
-        return self._apply_tails(layout.unpack(values), self._data())
+        data = self._data()
+        return self._apply_tails(self._input_layout(values.shape[-1], data).unpack(values), data)

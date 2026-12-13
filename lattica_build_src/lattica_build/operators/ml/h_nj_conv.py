@@ -1,5 +1,6 @@
 """See `operators/ml/README.md` for usage details."""
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -36,6 +37,14 @@ class NjLayout:
     channels: int
     phases: int
 
+    @classmethod
+    def of_size(cls, channels: int, size: int) -> "NjLayout":
+        """The layout of a map of `channels` channels in `size` values."""
+        layout = cls(channels, math.isqrt(size // (channels * SLICE)))
+        if layout.size != size:
+            raise ValueError(f"{size} values do not hold {channels} channels at a whole number of phases")
+        return layout
+
     @property
     def size(self) -> int:
         return self.channels * self.phases ** 2 * SLICE
@@ -65,37 +74,37 @@ class NjLayout:
 
 
 class HomNjConv(HomOp):
-    """A convolution with zero padding kernel // 2 and stride 1 between two maps in NjLayout of `phases` phases, from
-    one ciphertext of n_slots values to two.
+    """A convolution with zero padding kernel // 2 and stride 1 between two maps in NjLayout of the same phases,
+    from one ciphertext of n_slots values to two.
 
-    Input: the first n_slots values (natural order) of a map in NjLayout, which hold its first
-    n_slots / (phases**2 SLICE) channels; the conv reads the first in_channels of them. Output: the out_channels-channel
-    map's 2 n_slots values (natural order) as two parts, (2, n_slots). An output position off the image is zero.
+    Input: the first n_slots values (natural order) of a map in NjLayout, which hold its first channels; the conv
+    reads the first in_channels of them. Output: the out_channels-channel map's 2 n_slots values (natural order) as
+    two parts, (2, n_slots), so the maps have p phases with out_channels p**2 SLICE = 2 n_slots. An output position
+    off the image is zero.
     data: weight [out_channels, in_channels, kernel, kernel] and bias [out_channels]. One level; the scale is kept.
 
     Args:
         in_channels: Channels the conv reads.
-        out_channels: Channels of the output map, out_channels * phases**2 * SLICE = 2 n_slots values.
+        out_channels: Channels of the output map.
         kernel: Kernel size.
-        phases: The maps' phase count p (8 p x 8 p maps).
     """
 
     OP_TYPE = HomOpType.NjConv
 
-    def __init__(self, in_channels: int, out_channels: int, kernel: int, phases: int) -> None:
+    def __init__(self, in_channels: int, out_channels: int, kernel: int) -> None:
         super().__init__()
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.kernel = kernel
-        self.phases = phases
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
-        if input.tensor_shape != (n_slots,) or NjLayout(self.out_channels, self.phases).size != 2 * n_slots \
-                or NjLayout(self.in_channels, self.phases).size > n_slots:
-            raise ValueError(f"HomNjConv maps {self.in_channels} channels of {n_slots} values to {self.out_channels} "
-                             f"channels of 2 * {n_slots} values at {self.phases} phases; the input is "
+        if input.tensor_shape != (n_slots,):
+            raise ValueError(f"HomNjConv takes the first n_slots values of a map as (n_slots,); got "
                              f"{input.tensor_shape}")
+        phases = NjLayout.of_size(self.out_channels, 2 * n_slots).phases
+        if NjLayout(self.in_channels, phases).size > n_slots:
+            raise ValueError(f"HomNjConv reads {self.in_channels} channels at {phases} phases from {n_slots} values")
         return input.make_copy(tensor_shape=(2, n_slots), n_axis=1)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
@@ -104,6 +113,7 @@ class HomNjConv(HomOp):
     def forward_clear(self, input):
         weight, bias = (tensor.to(input) for tensor in self._require_clear_data())
         n_slots = input.shape[-1]
-        x = NjLayout(n_slots // (self.phases ** 2 * SLICE), self.phases).unpack(input)[:self.in_channels]
+        output = NjLayout.of_size(self.out_channels, 2 * n_slots)
+        x = NjLayout(n_slots // (output.phases ** 2 * SLICE), output.phases).unpack(input)[:self.in_channels]
         y = functional.conv2d(x[None], weight, bias, padding=self.kernel // 2)[0]
-        return NjLayout(self.out_channels, self.phases).pack(y).reshape(2, n_slots)
+        return output.pack(y).reshape(2, n_slots)

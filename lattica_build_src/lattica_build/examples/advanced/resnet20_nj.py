@@ -73,10 +73,9 @@ def _block_input_tails(layer, block, model_block, delta_in):
     return [tail, shortcut], data + shortcut_data
 
 
-def _relu_bootstrap(layer, name, tails, data):
-    """The bootstrap of the ReLU at position `name` of a layer-`layer` map, its folded polynomial per channel, with
-    these tails."""
-    return HomFusedBootstrap(LAYOUTS[layer].phases, tails, S1_LEVELS, FOLDED["s_max"], FOLDED["log_delta"],
+def _relu_bootstrap(name, tails, data):
+    """The bootstrap of the ReLU at position `name`, its folded polynomial per channel, with these tails."""
+    return HomFusedBootstrap(tails, S1_LEVELS, FOLDED["s_max"], FOLDED["log_delta"],
                              MESSAGE_SCALE if tails else None).set_data(torch.tensor(FOLDED[name]), *data)
 
 
@@ -88,7 +87,7 @@ class _NjStem(HomOp):
         super().__init__()
         layout = LAYOUTS[1]
         delta = DELTA_INITIAL
-        self.conv = HomNjConv(3, layout.channels, 3, layout.phases).set_data(
+        self.conv = HomNjConv(3, layout.channels, 3).set_data(
             *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
         coefs[:, ::2] = torch.tensor(RELU["stem"]["coefs"], dtype=torch.float64) / 2
@@ -96,7 +95,7 @@ class _NjStem(HomOp):
         values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1).reshape(2, -1, 15)
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
         tails, data = _block_input_tails(1, 1, first_block, delta)
-        self.slots_to_coefs = HomFusedSlotsToCoefs(layout.phases, tails, (7,), "natural", MESSAGE_SCALE).set_data(*data)
+        self.slots_to_coefs = HomFusedSlotsToCoefs(tails, (7,), "natural", MESSAGE_SCALE).set_data(*data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.slots_to_coefs(self.relu(self.conv(x)))
@@ -111,8 +110,8 @@ class _NjBlock(HomOp):
         super().__init__()
         delta1, delta2 = DELTAS[layer - 1][block - 1]
         conv2, data = _conv(model_block.conv2, model_block.bn2, delta2, delta1)
-        self.relu1 = _relu_bootstrap(layer, f"L{layer}B{block}r1", [conv2], data)
-        self.relu2 = _relu_bootstrap(layer, f"L{layer}B{block}r2", *next_tails)
+        self.relu1 = _relu_bootstrap(f"L{layer}B{block}r1", [conv2], data)
+        self.relu2 = _relu_bootstrap(f"L{layer}B{block}r2", *next_tails)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.relu2(self.relu1(x[0]) + x[1])

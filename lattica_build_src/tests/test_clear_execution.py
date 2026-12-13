@@ -718,7 +718,7 @@ def test_nj_conv_clear_convolves_the_first_part_into_both():
     weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(4, generator=generator, dtype=torch.float64)
     values = NjLayout(4, 2).pack(maps)[:1024]                # the first 2 channels
-    out = HomNjConv(2, 4, 3, phases=2).set_data(weight, bias)(values)
+    out = HomNjConv(2, 4, 3).set_data(weight, bias)(values)
     assert out.shape == (2, 1024)
     expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=1)[0]
     torch.testing.assert_close(NjLayout(4, 2).unpack(out.reshape(-1)), expected)
@@ -740,7 +740,7 @@ def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_or
     if input_order == "s1":
         values = bit_reverse_slices(values)
     tails = [{"kind": "conv", "stride": 1}, {"kind": "scale"}]
-    op = HomFusedSlotsToCoefs(2, tails, (7,), input_order, 2 ** 28).set_data(weight, bias, scale)
+    op = HomFusedSlotsToCoefs(tails, (7,), input_order, 2 ** 28).set_data(weight, bias, scale)
     out = op(values.reshape(2, -1))
     assert out.shape == (2, layout.size // 2)
     expected = (torch.nn.functional.conv2d(maps[None], weight, bias, padding=1)[0], maps * scale[:, None, None])
@@ -767,8 +767,8 @@ def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(4, generator=generator, dtype=torch.float64)
     tails = [{"kind": "conv", "stride": 2}]
-    out = HomFusedBootstrap(2, tails, (4, 3), bound, log_delta).set_data(activation, weight, bias)(coefficient_encoded)
+    out = HomFusedBootstrap(tails, (4, 3), bound, log_delta).set_data(activation, weight, bias)(coefficient_encoded)
     expected = torch.nn.functional.conv2d(activated[None], weight, bias, stride=2, padding=1)[0]
     torch.testing.assert_close(NjLayout(4, 1).unpack(torch.cat((out.real, out.imag))), expected)
-    out = HomFusedBootstrap(2, [], (4, 3), bound, log_delta).set_data(activation)(coefficient_encoded)
+    out = HomFusedBootstrap([], (4, 3), bound, log_delta).set_data(activation)(coefficient_encoded)
     torch.testing.assert_close(out, bit_reverse_slices(layout.pack(activated)))
