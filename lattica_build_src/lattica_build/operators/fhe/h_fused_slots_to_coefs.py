@@ -17,8 +17,8 @@ class HomFusedSlotsToCoefs(HomOp):
     layer, a tail, gets its own output, its map coefficient-encoded, as the next bootstrap takes it. A tail is
     {"kind": "conv", "stride"} (an odd kernel with zero padding kernel // 2; on a padded map at p phases it reads a
     sub-image ceil((kernel // 2) / p) rows and columns beyond its edges, at most the layout's pad, whose zeros cover
-    them, and on a dense map kernel // 2 is at most the p / 2 phases along y; the stride divides the phases, a dense
-    map's along y) or
+    them, and on a dense map its reads past a row's ends land on other rows, as NjLayout states; the stride divides
+    the phases, a dense map's along y) or
     {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(SLICE) stages, acts inside each slice and
     runs once for all the tails.
 
@@ -99,12 +99,9 @@ class HomFusedSlotsToCoefs(HomOp):
             if tail["kind"] != "conv":
                 continue
             kernel = tensors[0].shape[-1]
-            if read.dense and (kernel % 2 == 0 or kernel // 2 > phases):
-                raise ValueError(f"a conv tail's kernel on a dense map must be odd, with kernel // 2 at most the "
-                                 f"map's phases along y ({phases}); got a kernel of {kernel}")
-            if not read.dense and (kernel % 2 == 0 or math.ceil((kernel // 2) / phases) > read.pad):
-                raise ValueError(f"a conv tail's kernel must be odd, and read at most the layout's pad "
-                                 f"({read.pad}) rows and columns beyond a sub-image at the map's phases "
+            if kernel % 2 == 0 or (not read.dense and math.ceil((kernel // 2) / phases) > read.pad):
+                raise ValueError(f"a conv tail's kernel must be odd, and on a padded map read at most the layout's "
+                                 f"pad ({read.pad}) rows and columns beyond a sub-image at the map's phases "
                                  f"({phases}); got a kernel of {kernel}")
             if phases % tail["stride"]:
                 raise ValueError(f"a conv tail's stride must divide the map's phases ({phases}); got "
@@ -132,10 +129,13 @@ class HomFusedSlotsToCoefs(HomOp):
                 weight, bias = (tensor.to(x) for tensor in tensors)
                 pad = weight.shape[-1] // 2
                 padded = functional.pad(x[:weight.shape[1]], (pad, pad, pad, pad))
-                if read.dense and pad == 1:
-                    # the pad right of row r holds pixel (r + py, 0), the pad left of it pixel (r - py, W - 1)
-                    padded[:, :-py - 1, -1] = x[:weight.shape[1], py - 1:, 0]
-                    padded[:, py + 1:, 0] = x[:weight.shape[1], :1 - py or None, -1]
+                if read.dense:
+                    # The pad right of row r holds the first pixels of row r + py, and the pad left of it the last
+                    # pixels of row r - py; a row off the image is zero. Row r of the image is row r + pad + py of
+                    # tall.
+                    tall = functional.pad(x[:weight.shape[1]], (0, 0, pad + py, pad + py))
+                    padded[:, :, -pad:] = tall[:, 2 * py:, :pad]
+                    padded[:, :, :pad] = tall[:, :-2 * py, -pad:]
                 y = functional.conv2d(padded[None], weight, bias, stride=tail["stride"])[0]
             else:
                 scale = tensors[0].to(x)

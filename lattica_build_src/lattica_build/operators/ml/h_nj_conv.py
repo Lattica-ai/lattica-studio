@@ -35,9 +35,10 @@ class NjLayout:
 
     Dense (p even): C p**2 / 2 slices, with p / 2 phases along y. Slice (c p / 2 + a) p + b holds the sub-image
     X[c, (p / 2) i + a, p j + b] (i < 16, j < 8) at coefficient 8 i + j: every coefficient is a pixel, the layout has
-    no zeros and pad does not apply, and the map's values fill the real parts of a ciphertext's slots. A 3 x 3
-    convolution's read past a row's end lands on the first pixel p / 2 rows down, and a read before a row's start on
-    the last pixel p / 2 rows up; a read above or below the image is zero.
+    no zeros and pad does not apply, and the map's values fill the real parts of a ciphertext's slots. A
+    convolution's read k columns past a row's end lands on column k - 1 of the row p / 2 rows down, and a read k
+    columns before a row's start on column 8 p - k of the row p / 2 rows up; a read above or below the image is
+    zero.
 
     The values are in natural order: coefficient k of slice s at position s * SLICE + k. A bootstrap holds them in S1
     order, bit_reverse_slices of the natural order."""
