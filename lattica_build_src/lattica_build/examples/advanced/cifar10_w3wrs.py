@@ -157,14 +157,17 @@ class _Graph(HomOp):
         message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
         layout = LAYOUTS[0]
         weight, bias = _tail(model.convs[0], model.norms[0], relus, "stem", torch.ones(3, dtype=torch.float64))[1]
-        # on the image's x copies (pack_image), tap (dy, dx) of channel c is tap (dy, 0) of copy 3 c + dx + 1
-        on_copies = weight.new_zeros(layout.channels, 9, 3, 3)
+        # on the image's x copies (pack_image), tap (dy, dx) of channel c is tap dy of copy 3 c + dx: a 3 x 1 kernel
+        on_copies = weight.new_zeros(layout.channels, 9, 3, 1)
         for c, d in itertools.product(range(3), range(3)):
-            on_copies[:, 3 * c + d, :, 1] = weight[:, c, :, d]
-        self.stem_conv = HomNjConv(layout.phases, dense=layout.dense).set_data(on_copies, bias)
+            on_copies[:, 3 * c + d, :, 0] = weight[:, c, :, d]
+        image_hw = (layout.height, layout.width)
+        self.stem_conv = HomNjConv(on_copies.shape, image_hw, padding=(1, 0), bias=True,
+                                   dense=layout.dense).set_data(on_copies, bias)
         self.stem_act, delta = _activation_op(relus, 0)
         weight, bias = _tail(model.convs[1], model.norms[1], relus, "L1", delta)[1]
-        self.conv1 = HomNjConv(layout.phases, dense=layout.dense, stride=CONVS[1][1]).set_data(weight, bias)
+        self.conv1 = HomNjConv(weight.shape, image_hw, stride=CONVS[1][1], padding=1, bias=True,
+                               dense=layout.dense).set_data(weight, bias)
         self.act1, delta = _activation_op(relus, 1)
         tail, data = _tail(model.convs[2], model.norms[2], relus, "L2", delta)
         conv, norm = model.reads["3"]

@@ -130,8 +130,9 @@ class _Stem(HomOp):
         super().__init__()
         layout = LAYOUTS[1]
         delta = relus.deltas["stem"]
-        self.conv = HomNjConv(layout.phases, dense=layout.dense).set_data(
-            *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
+        weight, bias = _conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1]
+        self.conv = HomNjConv(weight.shape, (layout.height, layout.width), padding=1, bias=True,
+                              dense=layout.dense).set_data(weight, bias)
         terms = relus.stem.shape[1]
         values = torch.stack([layout.pack_channels(relus.stem[:, k]) for k in range(terms)], dim=-1)
         values = values.reshape(*layout.slots_shape, terms)
