@@ -57,5 +57,4 @@ class HomConstMul(HomOp):
         )
 
     def forward_clear(self, input):
-        data = self._require_clear_data().to(device=input.device, dtype=input.dtype)
-        return input * data
+        return input * self._require_clear_data().to(input.device)

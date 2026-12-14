@@ -29,6 +29,17 @@ from lattica_build.params.bootstrapping_params import BootstrappingParams
 from lattica_build.params.params import HomParams, DecompositionType, resolve_n_slots
 
 
+def load_tensors(tensors_bytes: bytes) -> Dict[str, Tensor]:
+    """Loads the tensors serialize() wrote. safetensors has no complex dtype, so serialize() stores a complex
+    tensor as its real view [..., 2] and lists its name in the metadata; those are restored here."""
+    tensors = safetensors_load(tensors_bytes)
+    header_len = int.from_bytes(tensors_bytes[:8], "little")
+    metadata = json.loads(tensors_bytes[8:8 + header_len]).get("__metadata__") or {}
+    for name in json.loads(metadata.get("complex_tensors", "[]")):
+        tensors[name] = torch.view_as_complex(tensors[name].contiguous())
+    return tensors
+
+
 class PipeSec(enum.StrEnum):
     CLIENT_PRE  = enum.auto()
     HOM         = enum.auto()
@@ -161,7 +172,7 @@ class HomomorphicPipeline:
             # A BuildArtifact holds the path of the zip build() wrote
             graph_bytes, tensors_bytes = self.load(getattr(artifact, "path", artifact))
         graph = json.loads(graph_bytes)['pipeline_sections']
-        tensors = safetensors_load(tensors_bytes)
+        tensors = load_tensors(tensors_bytes)
 
         def resolve_data(section, path):
             node = graph[section]
