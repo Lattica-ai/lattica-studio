@@ -15,16 +15,16 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 class HomFusedSlotsToCoefs(HomOp):
     """A bootstrap's SlotsToCoefs (StC) with the next linear layers inside, on a map's values in slots: each linear
     layer, a tail, gets its own output, its map coefficient-encoded, as the next bootstrap takes it. A tail is
-    {"kind": "conv", "stride"} (an odd kernel with zero padding kernel // 2; on a padded map at p phases it reads a
-    sub-image ceil((kernel // 2) / p) rows and columns beyond its edges, at most the layout's pad, whose zeros cover
-    them, and on a dense map its reads past a row's ends land on other rows, as NjLayout states; the stride divides
-    the phases, a dense map's along y) or
+    {"kind": "conv", "stride"} (a square odd kernel with zero padding kernel // 2; on a padded map at p phases it
+    reads a sub-image ceil((kernel // 2) / p) rows and columns beyond its edges, at most the layout's pad, whose zeros
+    cover them, and on a dense map its reads past a row's ends land on other rows, as NjLayout states; the stride
+    divides the phases, a dense map's along y) or
     {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(SLICE) stages, acts inside each slice and
     runs once for all the tails.
 
     Input: the values of a map in NjLayout at p = `phases` phases, padded or dense, in input_order "natural" or "s1":
-    a dense map's n_slots values in one ciphertext, (n_slots,); a padded map's 2 n_slots values in one ciphertext,
-    (2 n_slots,), or in two when the ring has n_slots slots, (2, n_slots). The values off the image positions are
+    a dense map's n_slots values in one ciphertext, (n_slots,); a padded map's 2 n_slots values in two ciphertexts
+    when the ring has n_slots slots, (2, n_slots), else in one, (2 n_slots,). The values off the image positions are
     ignored. The map has the channels that the values hold. data: per tail, in order, a conv's weight
     [out_channels, in_channels, kernel, kernel] and bias [out_channels], or a scale's [channels]; a tail reads the
     map's first channels.
@@ -100,11 +100,12 @@ class HomFusedSlotsToCoefs(HomOp):
                                  f"{read.phases} phases")
             if tail["kind"] != "conv":
                 continue
-            kernel = tensors[0].shape[-1]
-            if kernel % 2 == 0 or (not read.dense and math.ceil((kernel // 2) / phases) > read.pad):
-                raise ValueError(f"a conv tail's kernel must be odd, and on a padded map read at most the layout's "
-                                 f"pad ({read.pad}) rows and columns beyond a sub-image at the map's phases "
-                                 f"({phases}); got a kernel of {kernel}")
+            height, kernel = tensors[0].shape[-2:]
+            if height != kernel or kernel % 2 == 0 or (
+                    not read.dense and math.ceil((kernel // 2) / phases) > read.pad):
+                raise ValueError(f"a conv tail's kernel must be square and odd, and on a padded map read at most the "
+                                 f"layout's pad ({read.pad}) rows and columns beyond a sub-image at the map's phases "
+                                 f"({phases}); got a kernel of {height} x {kernel}")
             if phases % tail["stride"]:
                 raise ValueError(f"a conv tail's stride must divide the map's phases ({phases}); got "
                                  f"{tail['stride']}")
@@ -147,12 +148,13 @@ class HomFusedSlotsToCoefs(HomOp):
                            else torch.complex(*values.reshape(2, -1)))
         return outputs[0] if len(outputs) == 1 else torch.stack(outputs)
 
-    def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
+    def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         size = math.prod(input.tensor_shape)
-        shapes = ((size,),) if self.dense else ((size,), (2, size // 2))
-        if input.tensor_shape not in shapes:
-            raise ValueError(f"HomFusedSlotsToCoefs takes the values of its input map as one of {shapes}; got "
-                             f"{input.tensor_shape}")
+        two_parts = not self.dense and size == 2 * internal_n
+        if input.tensor_shape != ((2, internal_n) if two_parts else (size,)):
+            raise ValueError(f"HomFusedSlotsToCoefs takes the values of a padded map as (2, n_slots) when the ring "
+                             f"has n_slots slots, and of any other map as one value; got {input.tensor_shape} on a "
+                             f"ring of {internal_n} slots")
         layout = NjLayout.of_size(size, self.phases, self.pad, self.dense)
         return self._tails_output(input, layout, self._data(), internal_n)
 
