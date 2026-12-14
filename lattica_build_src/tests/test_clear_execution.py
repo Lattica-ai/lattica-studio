@@ -799,6 +799,38 @@ def test_fused_conv_tail_refuses_what_the_layout_cannot_hold(out_channels, kerne
         op.infer_output_shape(HomValue(tensor_shape=shape), internal_n=4096)
 
 
+@pytest.mark.parametrize("tails, s1_levels, match", [
+    ([{"kind": "conv", "stride": 1}], (4, 2), "sum to S1's 7 stages"),
+    ([{"kind": "conv", "stride": 1}], (7, 0), "sum to S1's 7 stages"),
+    ([{"kind": "Conv", "stride": 1}], (4, 3), "kind must be 'conv' or 'scale'"),
+    ([{"kind": "conv"}], (4, 3), "positive int stride"),
+], ids=["stages missing", "empty level", "unknown kind", "no stride"])
+def test_fused_slots_to_coefs_refuses_levels_and_tails_it_cannot_run(tails, s1_levels, match):
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+
+    with pytest.raises(ValueError, match=match):
+        HomFusedSlotsToCoefs(tails, s1_levels, "natural", 2 ** 28, 1)
+
+
+def test_fused_slots_to_coefs_maps_hold_at_least_two_slices():
+    """A map's two halves are whole slices: a tail of one channel at one phase outputs a map of two slices, 128
+    slots, and an input map of one slice is refused. A conv tail without its bias is refused, and so is a layout
+    whose phases are not a power of two."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import NjLayout
+
+    op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (7,), "natural", 2 ** 28, 1)
+    op.set_data(torch.zeros(1, 2, 3, 3), torch.zeros(1))
+    assert op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096).tensor_shape == (128,)
+    with pytest.raises(ValueError, match="at least two slices"):
+        op.infer_output_shape(HomValue(tensor_shape=(128,)), internal_n=4096)
+    op.set_data(torch.zeros(1, 2, 3, 3))
+    with pytest.raises(ValueError, match="the tails take 2 tensors"):
+        op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
+    with pytest.raises(ValueError, match="power of two"):
+        NjLayout(1, 3)
+
+
 def test_fused_slots_to_coefs_clear_takes_fewer_channels_than_the_map_holds():
     """A map that holds 4 channels at 1 phase, with 3 in use: a conv tail from 3 channels to 3 and a scale tail of 3
     give maps of 4 channels each, the fourth zero."""

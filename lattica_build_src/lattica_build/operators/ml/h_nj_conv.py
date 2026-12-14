@@ -37,6 +37,10 @@ class NjLayout:
     pad: int = 1
 
     def __post_init__(self):
+        # A map's C p**2 slices fill whole ciphertexts, whose slot counts are powers of two.
+        if self.phases < 1 or self.phases & (self.phases - 1):
+            raise ValueError(f"NjLayout takes a power of two as its phases, a map side of {SUB} times one; got "
+                             f"{self.phases} phases")
         # a sub-image with its zeros is SUB + pad rows of SUB + pad coefficients
         if (SUB + self.pad) ** 2 > SLICE:
             raise ValueError(f"a slice of {SLICE} values holds a sub-image with at most "
@@ -54,8 +58,8 @@ class NjLayout:
     def fitting(cls, maps, pad: int = 1) -> list["NjLayout"]:
         """The layouts of maps that share one size, one per (channels, phases) in `maps`. Each has 2 n values, with n
         the smallest power of two for which every map's channels fit, so a map may hold more channels than its
-        entry asks for."""
-        slots = max(cls(channels, phases, pad).size // 2 for channels, phases in maps)
+        entry asks for. n is at least SLICE: a map's two halves are whole slices."""
+        slots = max(SLICE, *(cls(channels, phases, pad).size // 2 for channels, phases in maps))
         slots = 1 << (slots - 1).bit_length()
         return [cls.of_size(2 * slots, phases, pad) for _, phases in maps]
 
