@@ -81,7 +81,7 @@ class MuxLayout:
 
     def pack_channels(self, values) -> torch.Tensor:
         """A per-channel vector (C,) at every pixel of its channel, as slots."""
-        values = _as_plaintext_tensor(values)
+        values = torch.as_tensor(values, dtype=torch.float64)
         assert tuple(values.shape) == (self.channels,), (
             f"pack_channels expects {(self.channels,)}, got {tuple(values.shape)}")
         return self.pack(values[:, None, None].expand(self.channels, self.height, self.width))
@@ -162,15 +162,14 @@ class HomMuxConv(HomConvBase):
                                         rows_budget=None, op_scale_up=None)
 
     def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomMuxConv":
-        if weight.is_complex():
-            raise ValueError("HomMuxConv weights must be real")
+        self._validate_parameters(weight, bias)
         assert tuple(weight.shape) == self.kernel_shape, (
             f"mux conv weight should be {self.kernel_shape}, got {tuple(weight.shape)}")
         if not self.bias:
             assert bias is None, "HomMuxConv defined with bias=False, but got a bias"
             return super().set_data(weight)
         assert bias is not None, "HomMuxConv defined with bias=True, but the bias is missing"
-        bias = _as_plaintext_tensor(bias)
+        bias = torch.as_tensor(bias, dtype=torch.float64)
         assert bias.shape == (self.kernel_shape[0],), (
             f"mux conv bias should be 1D of length {self.kernel_shape[0]}, got {tuple(bias.shape)}")
         return super().set_data(weight, bias)
@@ -185,7 +184,7 @@ class HomMuxConv(HomConvBase):
         batch = input.shape[:-1]
         x = input_layout.unpack(input.reshape(-1, input.shape[-1]))
         y = self._clear_conv2d(x, stride=self.stride, padding=self.padding)
-        out = y.new_zeros((y.shape[0], output_layout.n_slots))
+        out = input.new_zeros((y.shape[0], output_layout.n_slots))
         out[:, output_layout.slot_map()] = y
         return out.reshape(*batch, out.shape[-1])
 
