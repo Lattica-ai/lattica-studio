@@ -29,9 +29,10 @@ from lattica_build.params.params import HomParams
 
 N = 2 ** 15
 PT_SCALE = 2 ** 26
-# One word of two 26-bit primes. With the "nj" profile's 4 StC primes and the 26-bit prime of its base word, a
-# bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and the convolutions. The input has the
-# same 7: the first conv, its ReLU (4), S1 in one level and the convolutions.
+# One word of two 26-bit primes. A bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and
+# the convolutions. They come from the chain's StC primes, this word and the 26-bit prime of the "nj" profile's base
+# word, so the chain gets 4 StC primes. The input has the same 7 levels: the first conv, its ReLU (4), S1 in one level
+# and the convolutions.
 Q_LIST_PRECISION = ((52, 26),)
 # 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
 N_SPECIAL_PRIMES = 5
@@ -100,7 +101,7 @@ class _Stem(HomOp):
         super().__init__()
         layout = LAYOUTS[1]
         delta = DELTA_INITIAL
-        self.conv = HomNjConv(layout.dense).set_data(
+        self.conv = HomNjConv(layout.phases, dense=layout.dense).set_data(
             *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
         coefs[:, ::2] = torch.tensor(RELU["stem"], dtype=torch.float64) / 2
@@ -110,7 +111,7 @@ class _Stem(HomOp):
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
         tails, data = _block_input_tails(1, 1, first_block, delta)
         self.slots_to_coefs = HomFusedSlotsToCoefs(tails, (7,), "natural", MESSAGE_SCALE,
-                                                   layout.dense).set_data(*data)
+                                                   layout.phases, dense=layout.dense).set_data(*data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.slots_to_coefs(self.relu(self.conv(x)))
@@ -126,13 +127,16 @@ class _Block(HomOp):
         delta1, delta2 = DELTAS[layer - 1][block - 1]
         dense = layer == 1 and LAYOUTS[1].dense
         conv2, data = _conv(model_block.conv2, model_block.bn2, delta2, delta1)
-        self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, RELU["s_max"], RELU["log_delta"], MESSAGE_SCALE,
-                                       dense).set_data(torch.tensor(RELU[f"L{layer}B{block}r1"]), *data)
+        # the block's maps: 32 x 32 in layer 1, then half the side per layer
+        phases = LAYOUTS[1].phases >> (layer - 1)
+        self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases, MESSAGE_SCALE,
+                                       dense=dense).set_data(torch.tensor(RELU[f"L{layer}B{block}r1"]), *data)
         tails, data = next_tails
         # layer 2's convolutions read layer 1's last map in the padded layout
         padded_tails = dense and any(tail.get("stride") == 2 for tail in tails)
-        self.relu2 = HomFusedBootstrap(tails, S1_LEVELS, RELU["s_max"], RELU["log_delta"],
-                                       MESSAGE_SCALE if tails else None, dense, padded_tails).set_data(
+        self.relu2 = HomFusedBootstrap(tails, S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases,
+                                       MESSAGE_SCALE if tails else None, dense=dense,
+                                       padded_tails=padded_tails).set_data(
             torch.tensor(RELU[f"L{layer}B{block}r2"]), *data)
 
     def forward(self, x: HomValue) -> HomValue:
