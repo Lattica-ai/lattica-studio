@@ -123,7 +123,7 @@ def test_low_precision_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     5 levels): the bootstrap's output is on q0 alone, at its target scale.
     A bootstrap of 3 levels, fewer than the 4 StC primes, leaves the first StC prime out: EvalMod ends at the second
     one's scale, and the output holds the pipeline's word and the base word. Serialization keeps the profile and the
-    special primes."""
+    special primes. A rescale of the output on q0 alone is refused."""
     n = 2 ** 15
     params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
                        real_boot=False, low_precision_boot=True, input_holds_stc_rows=True)
@@ -144,6 +144,8 @@ def test_low_precision_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
         torch.zeros(16, 15), torch.ones(16))
     out = boot.infer_output_level_and_scale(q0, hom_params=params)
     assert (out.active_rows, out.active_cols, out.pt_scale) == (rows["boot_base"], [[0, 1]], 2 ** 28)
+    with pytest.raises(ValueError, match="no level left"):
+        infer_optional_modswitch(params, out, True, None, None)
     out = HomFusedBootstrap([], (4, 3), 1.0, 3, 4).set_data(torch.zeros(16, 8)).infer_output_level_and_scale(
         q0, hom_params=params)
     assert (out.active_rows, out.pt_scale) == (rows["pipeline"] + rows["boot_base"],
@@ -151,6 +153,19 @@ def test_low_precision_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     back = HomParams.from_dict({**params.to_dict(), "bootstrapping": True})
     assert back.boot_params.q_list_precision == params.boot_params.q_list_precision
     assert back.num_special_primes == 5
+
+
+def test_a_bootstrap_with_more_stc_levels_than_the_chain_has_stc_primes_is_refused():
+    """Fused bootstraps of 5 levels give the StC section 2 primes. A plain bootstrap of 2**14 slots has 3 StC levels,
+    one per DFT level, so that chain cannot run it."""
+    n = 2 ** 15
+    params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
+                       real_boot=False, low_precision_boot=True)
+    params.boot_params = BootstrappingParams.for_slot_counts(False, False, {2 ** 14}, n=n, special_bits=5 * 61,
+                                                             low_precision=True, fused_levels=5, pipeline_primes=2)
+    params.mod_chain = ModulusChain(params)
+    with pytest.raises(ValueError, match="3 StC levels"):
+        Bootstrap().infer_output_level_and_scale(HomValue(tensor_shape=(2 ** 14,), n_slots=2 ** 14), hom_params=params)
 
 
 def test_fused_bootstrap_refuses_a_real_bootstrap():
