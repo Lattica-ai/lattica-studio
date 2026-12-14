@@ -857,16 +857,18 @@ def test_nj_ops_on_a_batch_give_each_entry_its_own_output(op_name):
 
     generator = torch.Generator().manual_seed(0)
     conv = {"kind": "conv", "stride": 1}
+    ring = NjLayout(2, 2).size   # the ring's slots: room for the map's values on one slot axis
     weight = torch.rand(2, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(2, generator=generator, dtype=torch.float64)
     if op_name == "nj_conv":
         op, lead = HomNjConv(weight.shape, (16, 16), padding=1, bias=True, dense=True).set_data(weight, bias), 0
         maps = torch.rand(3, *NjLayout(2, 2, dense=True).slots_shape, generator=generator, dtype=torch.float64)
     elif op_name == "slots_to_coefs":
-        # a padded map comes as its two parts, ahead of the batch
+        # a padded map comes as its two parts, ahead of the batch, in a ring with as many slots as each part
         op = HomFusedSlotsToCoefs([conv, {"kind": "scale"}], (7,), "natural", 2 ** 28, 2).set_data(
             weight, bias, torch.tensor([2., -3.], dtype=torch.float64))
         maps, lead = torch.rand(3, *NjLayout(2, 2).slots_shape, generator=generator, dtype=torch.float64), 1
+        ring = NjLayout(2, 2).slots_shape[-1]
     else:
         op = HomFusedBootstrap([], (4, 3), 1.5, 3, 2).set_data(torch.tensor([[0., 1.], [0., 1.]]))
         # coefficient-encoded: half the map's values, complex
@@ -875,7 +877,7 @@ def test_nj_ops_on_a_batch_give_each_entry_its_own_output(op_name):
     batch = maps.movedim(0, lead)
     out = op(batch)
     inferred = op.infer_output_shape(HomValue(tensor_shape=tuple(batch.shape), n_axis=batch.dim() - 1),
-                                     internal_n=NjLayout(2, 2).size)
+                                     internal_n=ring)
     assert tuple(inferred.tensor_shape) == tuple(out.shape) and inferred.n_axis == out.dim() - 1
     n_out_lead = out.dim() - 2
     for entry in range(3):
