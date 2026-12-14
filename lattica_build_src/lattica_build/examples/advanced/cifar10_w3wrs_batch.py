@@ -26,7 +26,7 @@ from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
-from lattica_build.operators.slots.h_real_imag import HomSplitRealImag
+from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
 from lattica_build.operators.slots.h_repeat_slots import HomRepeatSlots
 
 N_CLASSES = 10
@@ -67,7 +67,7 @@ class _Graph(w3wrs._Graph):
         super().__init__(model, s1_levels, boot_precision)
         _bias_into_activation(self.stem_conv, self.stem_act, w3wrs.LAYOUTS[0])
         _bias_into_activation(self.conv1, self.act1, w3wrs.LAYOUTS[1])
-        self.split = HomSplitRealImag()
+        self.join_parts, self.split = HomCombineRealImag(), HomSplitRealImag()
         self.logits_axis = HomUnsqueeze(dim=-2)
         self.merge_batch = HomReshape((batch, N_CLASSES))
         # BATCH periods, padded to a power of 2
@@ -83,7 +83,7 @@ class _Graph(w3wrs._Graph):
         halves = self.act1(self.split(self.conv1(self.join_parts(self.stem_act(halves)))))
         # the SlotsToCoefs returns layer 2's conv and layer 3's second read
         y = self.slots_to_coefs(halves)
-        logits = self.head(self.logits_axis(self.join_parts(self.boot3(self.boot2(y[0]) + y[1]))))
+        logits = self.head(self.logits_axis(self.boot3(self.boot2(y[0]) + y[1])))
         return self.gather(self.mask(self.repeat(self.merge_batch(logits))))
 
 
