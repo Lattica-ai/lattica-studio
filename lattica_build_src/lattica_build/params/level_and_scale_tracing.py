@@ -83,20 +83,32 @@ class ModulusChain():
             active_rows = active_rows[len(active_rows) - params.num_init_rows:]
         if params.boot_params.slim_boot or params.input_holds_stc_rows:
             active_rows += self.section_rows["boot_stc"]
-        if params.input_eval_rows:
-            active_rows += self.section_rows["boot_eval"][-params.input_eval_rows:]
+        held = 0
+        for row in reversed(self.section_rows["boot_eval"]):
+            if held >= params.input_eval_primes:
+                break
+            active_rows.append(row)
+            held += len(self.full_q_list[row])
         active_rows += self.section_rows["boot_base"]
         return sorted(active_rows)   # in chain order: the StC rows of a CtS-first chain come before the pipeline's
+
+    def get_init_cols(self, params, rows):
+        """The active columns of a fresh input on rows (get_init_rows): all of them, except that when
+        input_eval_primes ends inside an EvalMod row, that row's first columns are left out, the primes the chain
+        drops first from it."""
+        cols = self.full_active_cols[rows].clone()
+        eval_rows = [i for i, row in enumerate(rows) if row in self.section_rows.get("boot_eval", [])]
+        surplus = sum(len(self.full_q_list[rows[i]]) for i in eval_rows) - params.input_eval_primes
+        if surplus > 0:
+            cols[eval_rows[0], :surplus] = 0
+        return cols.tolist()
 
 
 def init_active_rows_cols(hom_params):
     """Initialize the active rows and cols for a fresh ciphertext."""
     mod_chain = hom_params.mod_chain
     rows = mod_chain.get_init_rows(hom_params)
-    return (
-        mod_chain.full_active_rows[rows].tolist(),
-        mod_chain.full_active_cols[rows].tolist()
-    )
+    return mod_chain.full_active_rows[rows].tolist(), mod_chain.get_init_cols(hom_params, rows)
 
 def _get_drop_row_config(mod_chain, active_rows, relative_row_idx, active_cols_in_chosen_row, **kwargs):
     factors_of_active_rows = [row_factors for i, row_factors in enumerate(mod_chain.factors_per_row) if i in active_rows]

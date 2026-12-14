@@ -18,8 +18,8 @@ class HomFusedSlotsToCoefs(HomOp):
     layer, a tail, gets its own output, its map coefficient-encoded, as the next bootstrap takes it. A tail is
     {"kind": "conv", "stride"} (an odd kernel with zero padding kernel // 2, at most the map's phases p: a kernel tap
     then moves a sub-image by at most one row and one column, which NjLayout's zeros cover; the stride divides p) or
-    {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(SLICE) stages, acts inside each slice and
-    runs once for all the tails.
+    {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(S) stages for the slices of S values the
+    tails read, acts inside each slice and runs once for all the tails.
 
     Input: the values of a map in NjLayout(C, p, dense), in the layout's slots_shape, in input_order "natural" or
     "s1"; the values off the image positions are ignored. data: per tail, in order, a conv's weight
@@ -35,7 +35,7 @@ class HomFusedSlotsToCoefs(HomOp):
 
     Args:
         tails: The tails, as above.
-        s1_levels: S1's stage counts per level, first applied first, summing to log2(SLICE).
+        s1_levels: S1's stage counts per level, first applied first, summing to log2(S).
         input_order: "natural" or "s1" (NjLayout).
         target_output_scale: The output's scale.
         dense: The input map is in the dense NjLayout.
@@ -71,6 +71,13 @@ class HomFusedSlotsToCoefs(HomOp):
         return NjLayout.of_size(tensors[0].shape[1] if tail["kind"] == "conv" else tensors[0].shape[0], size,
                                 self.dense)
 
+    def _tail_layout(self, layout: NjLayout) -> NjLayout:
+        """The layout the tails read the input map in: padded, or dense in the slices of their output maps, which a
+        dense map at an odd phase count has in 64 values."""
+        dense = self.dense and not self.padded_tails
+        output = NjLayout(1, layout.phases // self.tails[0].get("stride", 1), dense)
+        return NjLayout(layout.channels, layout.phases, dense, output.slice_size)
+
     def _tails_output(self, input: HomValue, layout: NjLayout, data, internal_n: int) -> HomValue:
         """The tails' coefficient-encoded outputs from a map in `layout`, data their tensors in order: one value of
         n_out slots, or several stacked. A conv outputs its weight's out_channels at phases / stride."""
@@ -78,8 +85,12 @@ class HomFusedSlotsToCoefs(HomOp):
             raise ValueError(f"padded_tails takes a map that fills the ring's {internal_n} slots; this one has "
                              f"{layout.size} values")
         # the layout the tails read, and its phases along y, the fewest along an axis
-        dense = self.dense and not self.padded_tails
-        phases = layout.phases // 2 if dense else layout.phases
+        tail_layout = self._tail_layout(layout)
+        if sum(self.s1_levels) != tail_layout.slice_size.bit_length() - 1:
+            raise ValueError(f"s1_levels must sum to log2 of the {tail_layout.slice_size} values in a slice the tails "
+                             f"read; got {self.s1_levels}")
+        dense = tail_layout.dense
+        phases = SUB * SUB * layout.phases // tail_layout.slice_size if dense else layout.phases
         for tail, tensors in self._tail_tensors(data):
             if tail["kind"] != "conv":
                 continue
@@ -110,7 +121,10 @@ class HomFusedSlotsToCoefs(HomOp):
     def _apply_tails(self, x: torch.Tensor, data) -> torch.Tensor:
         """The tails on the map x [C, H, W], data their tensors in order, as the op's clear output."""
         outputs = []
-        dense, py = self.dense and not self.padded_tails, x.shape[-1] // SUB // 2
+        tail_layout = self._tail_layout(NjLayout(x.shape[0], x.shape[-1] // SUB, self.dense))
+        dense = tail_layout.dense
+        # a read past a row's end lands py image rows down
+        py = SUB * x.shape[-1] // tail_layout.slice_size
         for tail, tensors in self._tail_tensors(data):
             if tail["kind"] == "conv":
                 weight, bias = (tensor.to(x) for tensor in tensors)
@@ -146,7 +160,8 @@ class HomFusedSlotsToCoefs(HomOp):
 
     def forward_clear(self, input):
         values = input.reshape(-1)
-        if self.input_order == "s1":
-            values = bit_reverse_slices(values)
         data = self._data()
-        return self._apply_tails(self._input_layout(values.shape[-1], data).unpack(values), data)
+        layout = self._input_layout(values.shape[-1], data)
+        if self.input_order == "s1":
+            values = bit_reverse_slices(values, layout.slice_size)
+        return self._apply_tails(layout.unpack(values), data)

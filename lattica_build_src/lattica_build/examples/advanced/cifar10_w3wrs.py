@@ -5,11 +5,16 @@ activations. A 3 x 3 conv of 16 channels on the 32 x 32 image (the stem), then t
 
 The stem and layer 1 run on the fresh input's levels: the stem's conv and activation, then layer 1's conv (in the slot
 domain, zero padding) and activation, then one SlotsToCoefs with layer 2's conv and layer 3's second read as its
-tails. The fresh input holds two of EvalMod's words (four levels) besides the StC rows, for layer 1's conv and
-activation and S1's second level. Layers 2 and 3 each run after a bootstrap's EvalMod, as in resnet20, and layer
-3's conv runs in bootstrap 2's SlotsToCoefs; layer 3's second read is carried across bootstrap 2 and added to its
-output. The maps of the stem and layer 1 are in the dense layout; layers 2 and 3's maps, in the padded layout, fill the
-ring's slots twice."""
+tails. The fresh input holds three of EvalMod's primes (three levels) besides the StC rows, for layer 1's conv and
+activation, and this SlotsToCoefs runs S1 in one level. With an odd count of primes, layer 1's conv gets whole words:
+three limbs, where four primes would give it four limbs with one half used. Layers 2 and 3 each run after a
+bootstrap's EvalMod, as in resnet20, and layer 3's conv runs in bootstrap 2's SlotsToCoefs; layer 3's second read is
+carried across bootstrap 2 and added to its output.
+
+All the maps are in the dense layout. Layers 2 and 3's 8 x 8 maps are in 64-value slices, one channel per slice, and
+fill the real parts of the ring's slots, so both bootstraps keep only the real parts. Their convs read past a row's
+end the first pixel of the next row (1 image row down at 8 x 8, 2 rows down for the stride-2 reads of layer 1's map),
+and a read above or below the map is zero; the network is trained with these convs."""
 import dataclasses
 import itertools
 import math
@@ -26,13 +31,13 @@ from lattica_build.operators.ml.h_conv import HomConvBase
 from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_nj_conv import SUB, HomNjConv, NjLayout, bit_reverse_slices
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
-from lattica_build.operators.slots.h_real_imag import HomCombineRealImag
 from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS
 
 # Per conv, its output channels and stride: the stem's, then layers 1 to 3
 CONVS = ((16, 1), (64, 2), (256, 2), (256, 1))
 # The map of each layer, the stem's first
-LAYOUTS = (NjLayout(16, 4, dense=True), NjLayout(64, 2, dense=True), NjLayout(256, 1), NjLayout(256, 1))
+LAYOUTS = (NjLayout(16, 4, dense=True), NjLayout(64, 2, dense=True), NjLayout(256, 1, dense=True),
+           NjLayout(256, 1, dense=True))
 # The activation positions of Relus, the stem's first
 NAMES = ("stem", "L1", "L2", "L3")
 # Per layer with a second read, the layer whose map it reads
@@ -131,16 +136,13 @@ def _bootstrap(model, i, s1_levels, message_scale):
 
 
 def _head(model):
-    """Average pooling and the FC in one HomLinear on z = x + i y, x and y the last activation's values (S1 order) in
-    its two parts, which are delta_c times channel c of the map: the logits are the real parts of (M_x - i M_y) z,
-    M_x and M_y the head's matrix on each part."""
+    """Average pooling and the FC in one HomLinear on the last activation's values (S1 order), which are delta_c times
+    channel c of the map."""
     layout = LAYOUTS[-1]
     delta = _activation(model.relus, NAMES[-1])[1]
     weight = model.fc.weight.detach().double() / ((SUB * layout.phases) ** 2 * delta)
-    matrix = bit_reverse_slices(torch.stack([layout.pack_channels(row) for row in weight]))
-    parts = matrix.reshape(len(weight), *layout.slots_shape)
-    joined = parts[:, 0] - 1j * parts[:, 1]
-    head = HomLinear(dims=tuple(joined.shape)).set_data(joined, model.fc.bias.detach().double())
+    matrix = bit_reverse_slices(torch.stack([layout.pack_channels(row) for row in weight]), layout.slice_size)
+    head = HomLinear(dims=tuple(matrix.shape)).set_data(matrix, model.fc.bias.detach().double())
     # The head reduces 16,384 slots to 16. A budget of 35 rotation keys lets it do so in a few wide rotation stages,
     # which is faster than many narrow ones and takes only a few more evaluation keys.
     head.h_weight.max_rotation_keys = 35
@@ -167,22 +169,23 @@ class _Graph(HomOp):
         tail, data = _tail(model.convs[2], model.norms[2], relus, "L2", delta)
         conv, norm = model.reads["3"]
         read, read_data = _tail(conv, norm, relus, "L3", delta)
-        # the stride-2 tails read layer 1's dense map in the padded layout
-        self.slots_to_coefs = HomFusedSlotsToCoefs([tail, read], s1_levels, "natural", message_scale, True,
+        # the stride-2 tails read layer 1's map in 64-value slices; S1 in one level (see the module docstring)
+        self.slots_to_coefs = HomFusedSlotsToCoefs([tail, read], (6,), "natural", message_scale,
                                                    True).set_data(*data, *read_data)
         self.boot2, self.boot3 = (_bootstrap(model, i, s1_levels, message_scale) for i in (2, 3))
-        self.join_parts = HomCombineRealImag()
         self.head = _head(model)
 
     def forward(self, x: HomValue) -> HomValue:
         # the SlotsToCoefs returns layer 2's conv and layer 3's second read
         x = self.slots_to_coefs(self.act1(self.conv1(self.stem_act(self.stem_conv(x)))))
-        return self.head(self.join_parts(self.boot3(self.boot2(x[0]) + x[1])))
+        return self.head(self.boot3(self.boot2(x[0]) + x[1]))
 
 
 class Pipeline(resnet20.Pipeline):
     RELUS = Relus.from_json(DATA / "cifar10_w3wrs.json")
     BOOT_PRECISION = "nj8"
+    # S1 of 64-value slices: six stages
+    S1_LEVELS = (3, 3)
     WEIGHTS = DATA / "cifar10_w3wrs.pt"
 
     def _load_model(self):
@@ -197,7 +200,7 @@ class Pipeline(resnet20.Pipeline):
     def build_params(self):
         # the fresh input's first levels drop EvalMod's 31-bit primes, so it is encrypted at their scale: each squaring
         # in an activation then keeps the scale
-        return dataclasses.replace(super().build_params(), input_eval_rows=2, pt_scale=2 ** 31)
+        return dataclasses.replace(super().build_params(), input_eval_primes=3, pt_scale=2 ** 31)
 
     @staticmethod
     def pack_image(image):

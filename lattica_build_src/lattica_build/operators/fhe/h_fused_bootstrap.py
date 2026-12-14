@@ -108,7 +108,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         polynomials = HomPolyEvalElementwise(dims=(channels, 1, 1, n_coefs)).set_data(activation)
         x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
         if not self.tails:
-            values = bit_reverse_slices(layout.pack(x))
+            values = bit_reverse_slices(layout.pack(x), layout.slice_size)
             # outside a traced pipeline there is no ring size, and the values stay one value
             internal_n = self._clear_option("internal_n", layout.size)
             return values if layout.size <= internal_n else values.reshape(layout.slots_shape)
