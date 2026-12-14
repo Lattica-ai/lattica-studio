@@ -34,9 +34,10 @@ This folder contains model-oriented operators used to build encrypted inference 
   `n_slots`-dependent ops after it.
 - `HomNjConv` takes the first `n_slots` values of a map in `NjLayout` (natural order) and returns the output map's
   values: `2 n_slots` as `(2, n_slots)` for a padded map, `n_slots` as `(n_slots,)` for a dense one. `NjLayout`
-  keeps a `(C, 8p, 8p)` map as slices of 128 values, the layout `HomFusedBootstrap` and `HomFusedSlotsToCoefs` work
-  on: padded, `C p**2` slices of one 8 x 8 sub-image and zeros each, or dense, `C p**2 / 2` slices of one 16 x 8
-  sub-image each. With a stride the output map is in `NjLayout(., p / stride)`.
+  keeps a `(C, 8p, 8p)` map as slices, the layout `HomFusedBootstrap` and `HomFusedSlotsToCoefs` work on: padded,
+  `C p**2` slices of 128 values, one 8 x 8 sub-image and zeros each, or dense, `C p**2 / 2` slices of 128 values, one
+  16 x 8 sub-image each, at an even p, and `C p**2` slices of 64 values, one 8 x 8 sub-image each, at an odd p. With a
+  stride the output map is in `NjLayout(., p / stride)`.
 
 ## Parameterization notes
 
