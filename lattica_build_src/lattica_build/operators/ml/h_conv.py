@@ -65,8 +65,8 @@ class HomConvBase(HomOp):
             B_fused = δ · (β + γ · (B - μ) / √(σ² + ε))
 
         with W, B the conv's weight and bias, μ, σ² the BatchNorm's running mean and
-        variance, γ, β its scale and shift, ε its eps and δ an extra rescaling (delta).
-        bias, gamma and beta may be None (0, 1 and 0)."""
+        variance, γ, β its scale and shift, ε its eps and δ an extra rescaling (delta): one
+        number, or one per output channel. bias, gamma and beta may be None (0, 1 and 0)."""
         if bias is None:
             bias = torch.zeros(mean.shape)
         if gamma is None:
@@ -74,13 +74,52 @@ class HomConvBase(HomOp):
         if beta is None:
             beta = torch.zeros(mean.shape)
         scale = gamma / (var + eps) ** 0.5
-        return delta * (weight * scale.view(-1, 1, 1, 1)), delta * (beta + (bias - mean) * scale)
+        delta = torch.as_tensor(delta, dtype=scale.dtype)
+        return weight * (delta * scale).view(-1, 1, 1, 1), delta * (beta + (bias - mean) * scale)
 
     def _clear_conv2d(self, x, stride, padding, groups=1):
         data = self._require_clear_data()
         weight, *bias = (t.to(x) for t in (data if isinstance(data, tuple) else (data,)))
         return functional.conv2d(x, weight, *bias, stride=stride, padding=padding,
                                  dilation=self.dilation, groups=groups)
+
+
+class HomSlotConv(HomConvBase):
+    """A convolution in the slot domain between two maps, each held in a ciphertext's slots by a layout (MuxLayout,
+    NjLayout): one matrix multiply, in one level. A subclass gives the layouts and the output's shape.
+
+    kernel_shape: (C_out, C_in, kh, kw). image_hw: (H, W) of the input. bias: a per-channel bias after the weight,
+    added at every position of its channel.
+    """
+
+    def __init__(self, kernel_shape, image_hw,
+                 stride: int | Tuple[int, int] = (1, 1),
+                 padding: int | Tuple[int, int] = (0, 0),
+                 dilation: int | Tuple[int, int] = (1, 1),
+                 with_modswitch: bool = True,
+                 bias: bool = False) -> None:
+        super().__init__()
+        self.kernel_shape = tuple(kernel_shape)
+        self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
+        self.with_modswitch = with_modswitch
+        self.bias = bias
+
+    def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
+        return infer_optional_modswitch(hom_params, input, with_modswitch=self.with_modswitch,
+                                        rows_budget=None, op_scale_up=None)
+
+    def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomSlotConv":
+        name = type(self).__name__
+        assert tuple(weight.shape) == self.kernel_shape, (
+            f"{name} weight should be {self.kernel_shape}, got {tuple(weight.shape)}")
+        if not self.bias:
+            assert bias is None, f"{name} defined with bias=False, but got a bias"
+            return super().set_data(weight)
+        assert bias is not None, f"{name} defined with bias=True, but the bias is missing"
+        bias = torch.as_tensor(bias, dtype=torch.float64)
+        assert bias.shape == (self.kernel_shape[0],), (
+            f"{name} bias should be 1D of length {self.kernel_shape[0]}, got {tuple(bias.shape)}")
+        return super().set_data(weight, bias)
 
 
 class HomConv(HomConvBase):
