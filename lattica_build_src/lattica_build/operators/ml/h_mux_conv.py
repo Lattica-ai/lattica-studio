@@ -10,8 +10,7 @@ from typing import Optional, Tuple, Union
 import torch
 
 from lattica_build.base_classes.hom_value import HomValue, to_neg_axis
-from lattica_build.operators.ml.h_conv import HomConvBase
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.operators.ml.h_conv import HomSlotConv
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
@@ -105,8 +104,8 @@ def _infer_mux_output(input: HomValue, in_slots: int, out_slots: int, internal_n
     return input.make_copy(tensor_shape=(*input.tensor_shape[:-1], out_slots), n_slots=out_slots)
 
 
-class HomMuxConv(HomConvBase):
-    """Convolution on the mux layout.
+class HomMuxConv(HomSlotConv):
+    """Convolution on the mux layout (HomSlotConv).
 
     kernel_shape: (C_out, C_in, kh, kw). image_hw: (H, W) of the input. A strided
     conv also re-interleaves its output to the C_out channels, in the same level.
@@ -128,11 +127,7 @@ class HomMuxConv(HomConvBase):
                  bias: bool = False,
                  row_gap: int = 1,
                  keep_gap: bool = False) -> None:
-        super().__init__()
-        self.kernel_shape = tuple(kernel_shape)
-        self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
-        self.with_modswitch = with_modswitch
-        self.bias = bias
+        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias)
         self.row_gap = row_gap
         self.keep_gap = keep_gap
         c_out, c_in = self.kernel_shape[:2]
@@ -151,22 +146,6 @@ class HomMuxConv(HomConvBase):
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         input_layout, output_layout = self._layouts()
         return _infer_mux_output(input, input_layout.period, output_layout.period, internal_n)
-
-    def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
-        return infer_optional_modswitch(hom_params, input, with_modswitch=self.with_modswitch,
-                                        rows_budget=None, op_scale_up=None)
-
-    def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomMuxConv":
-        assert tuple(weight.shape) == self.kernel_shape, (
-            f"mux conv weight should be {self.kernel_shape}, got {tuple(weight.shape)}")
-        if not self.bias:
-            assert bias is None, "HomMuxConv defined with bias=False, but got a bias"
-            return super().set_data(weight)
-        assert bias is not None, "HomMuxConv defined with bias=True, but the bias is missing"
-        bias = torch.as_tensor(bias, dtype=torch.float64)
-        assert bias.shape == (self.kernel_shape[0],), (
-            f"mux conv bias should be 1D of length {self.kernel_shape[0]}, got {tuple(bias.shape)}")
-        return super().set_data(weight, bias)
 
     def forward_clear(self, input):
         """The conv on slot vectors [..., n]: unpack the input map (the input repeats at its

@@ -21,8 +21,9 @@ class HomFusedSlotsToCoefs(HomOp):
     {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(SLICE) stages, acts inside each slice and
     runs once for all the tails.
 
-    Input: the 2 n_slots values of a map in NjLayout at p = `phases` phases, as (2, n_slots), in input_order "natural"
-    or "s1"; the values off the image positions are ignored. The map has the channels that the values hold. data: per
+    Input: the 2 n_slots values of a map in NjLayout at p = `phases` phases, in input_order "natural" or "s1":
+    (2 n_slots,) in one ciphertext, or (2, n_slots) in two when the ring has n_slots slots; the values off the image
+    positions are ignored. The map has the channels that the values hold. data: per
     tail, in order, a conv's weight [out_channels, in_channels, kernel, kernel] and bias [out_channels], or a scale's
     [channels]; a tail reads the map's first channels.
     Output: per tail, its map in NjLayout at p / stride phases (a scale's: at p), as a value of n_out slots for its
@@ -112,11 +113,11 @@ class HomFusedSlotsToCoefs(HomOp):
         return outputs[0] if len(outputs) == 1 else torch.stack(outputs)
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
-        n_slots = input.tensor_shape[-1]
-        if input.tensor_shape != (2, n_slots):
-            raise ValueError(f"HomFusedSlotsToCoefs takes the values of its input map as (2, n_slots); got "
-                             f"{input.tensor_shape}")
-        layout = NjLayout.of_size(2 * n_slots, self.phases, self.pad)
+        size = math.prod(input.tensor_shape)
+        if input.tensor_shape not in ((size,), (2, size // 2)):
+            raise ValueError(f"HomFusedSlotsToCoefs takes the values of its input map as (2 n_slots,) or "
+                             f"(2, n_slots); got {input.tensor_shape}")
+        layout = NjLayout.of_size(size, self.phases, self.pad)
         return self._tails_output(input, layout, self._data(), internal_n)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:

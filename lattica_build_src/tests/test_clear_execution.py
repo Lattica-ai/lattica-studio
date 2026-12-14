@@ -707,23 +707,46 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
 
 
-@pytest.mark.parametrize("kernel, pad, out_channels", [(3, 1, 4), (5, 2, 4), (3, 1, 3)])
-def test_nj_conv_clear_convolves_the_first_part_into_both(kernel, pad, out_channels):
-    """HomNjConv on the first half of a map's values in NjLayout gives torch's conv2d of the channels it reads, as
-    both halves of the output map's values. With fewer output channels than the map holds, the others are zero."""
+@pytest.mark.parametrize("out_channels, kernel, stride, padding, pad, n_slots, shape", [
+    (4, (3, 3), 1, 1, 1, 1024, (2, 1024)),      # the output map takes two ciphertexts
+    (4, (5, 5), 1, 2, 2, 1024, (2, 1024)),      # a 5 x 5 kernel, on a layout with two zeros per row
+    (3, (3, 3), 1, 1, 1, 1024, (2, 1024)),      # fewer channels than the output map holds: the others are zero
+    (2, (3, 3), 1, 1, 1, 1024, (1024,)),        # the conv's channels fit the input's slots: one ciphertext
+    (4, (3, 3), 1, 1, 1, 2048, (2048,)),        # the input at the map's size: one ciphertext
+    (8, (3, 3), 2, 1, 1, 1024, (1024,)),        # stride 2, to half the resolution
+    (4, (5, 3), 1, (2, 1), 1, 2048, (2048,)),   # a rectangular kernel
+], ids=["two ciphertexts", "5 x 5", "unused channel", "fits the input's slots", "input at the map's size", "stride 2",
+        "rectangular kernel"])
+def test_nj_conv_clear_gives_torchs_conv_in_the_output_layout(out_channels, kernel, stride, padding, pad, n_slots,
+                                                              shape):
+    """HomNjConv on a ciphertext whose first values hold a map in NjLayout gives torch's conv2d as the output map's
+    values, in ciphertexts of the input's slot count. The map's channels beyond the conv's are zero."""
     from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
 
     generator = torch.Generator().manual_seed(0)
-    layout = NjLayout(4, 2, pad)
-    maps = torch.rand(4, 16, 16, generator=generator, dtype=torch.float64)
-    weight = torch.rand(out_channels, 2, kernel, kernel, generator=generator, dtype=torch.float64) - 0.5
+    maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64)
+    weight = torch.rand(out_channels, 2, *kernel, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(out_channels, generator=generator, dtype=torch.float64)
-    values = layout.pack(maps)[:1024]                # the first 2 channels
-    out = HomNjConv(2, pad).set_data(weight, bias)(values)
-    assert out.shape == (2, 1024)
-    expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=kernel // 2)[0]
+    values = torch.zeros(n_slots, dtype=torch.float64)
+    values[:1024] = NjLayout(2, 2, pad).pack(maps)
+    op = HomNjConv(weight.shape, (16, 16), stride=stride, padding=padding, bias=True, pad=pad).set_data(weight, bias)
+    out = op(values)
+    assert out.shape == shape
+    assert op.infer_output_shape(HomValue(tensor_shape=(n_slots,)), internal_n=min(n_slots, 2048)).tensor_shape == shape
+    expected = torch.nn.functional.conv2d(maps[None], weight, bias, stride=stride, padding=padding)[0]
+    layout = NjLayout.of_size(out.numel(), expected.shape[-1] // 8, pad)
     torch.testing.assert_close(layout.unpack(out.reshape(-1))[:out_channels], expected)
     assert torch.all(out.reshape(-1) == layout.pack(expected))
+
+
+def test_nj_conv_refuses_two_ciphertexts_for_a_map_that_one_holds():
+    from lattica_build.operators.ml.h_nj_conv import HomNjConv
+
+    op = HomNjConv((4, 2, 3, 3), (16, 16), padding=1).set_data(torch.zeros(4, 2, 3, 3))
+    with pytest.raises(ValueError, match="one ciphertext holds the output map's 2048 values"):
+        op.infer_output_shape(HomValue(tensor_shape=(1024,)), internal_n=4096)
+    with pytest.raises(ValueError, match="reads a map of 1024 values from 512"):
+        op.infer_output_shape(HomValue(tensor_shape=(512,)), internal_n=4096)
 
 
 @pytest.mark.parametrize("input_order", ["natural", "s1"])

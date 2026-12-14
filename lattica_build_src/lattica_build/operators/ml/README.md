@@ -13,7 +13,7 @@ This folder contains model-oriented operators used to build encrypted inference 
 | `HomBatchNorm` | composite op (`const_mul` + `const_add`) |
 | `HomConvBnFused` | pre-fuses Conv+BatchNorm tensors, then runs one conv op |
 | `HomMuxConv` | convolution on the multiplexed packing (`OP_TYPE = HomOpType.MuxConv`) |
-| `HomNjConv` | convolution from one ciphertext of an `NjLayout` map's values to two (`OP_TYPE = HomOpType.NjConv`) |
+| `HomNjConv` | convolution between two maps in `NjLayout`, in the slot domain (`OP_TYPE = HomOpType.NjConv`) |
 
 ## Base vs composite in this folder
 
@@ -32,8 +32,11 @@ This folder contains model-oriented operators used to build encrypted inference 
 - `keep_gap=True` (square stride, `C_out = stride * C_in`): a strided `HomMuxConv` keeps the gap its stride opens
   instead of compacting the output. Far fewer rotations, but the map keeps the input's period, which slows the
   `n_slots`-dependent ops after it.
-- `HomNjConv` takes the first `n_slots` values of a map in `NjLayout` (natural order) and returns the output map's
-  `2 n_slots` values as `(2, n_slots)`. `NjLayout` keeps a `(C, 8p, 8p)` map as `C p**2` slices of 128 values, one
+- `HomMuxConv` and `HomNjConv` share `HomSlotConv`: the same arguments (`kernel_shape`, `image_hw`, `stride`,
+  `padding`, `dilation`, `bias`), each on its own layout.
+- `HomNjConv` takes a ciphertext whose first values are the input map's in `NjLayout` (natural order) and returns the
+  output map's values in ciphertexts of the same slot count: `(n_slots,)` when one holds the map, `(parts, n_slots)`
+  only when none does. `NjLayout` keeps a `(C, 8p, 8p)` map as `C p**2` slices of 128 values, one
   8 x 8 sub-image each, the layout `HomFusedBootstrap` and `HomFusedSlotsToCoefs` work on. Its `pad` is the number of
   zeros after each row of a sub-image (at most 3), which the fused convolutions read as their zero padding: a conv
   tail of kernel size `k` on a map at `p` phases needs `pad >= ceil((k // 2) / p)`. One network uses one `pad` for
