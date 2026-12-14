@@ -38,6 +38,7 @@ Main fields you will tune:
 | `slim_boot` | Bootstrap StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. Default `False`. |
 | `boot_precision` | The bootstrap's precision profile, a key of `BOOT_PRECISIONS`: it sets the bootstrap's precision, the slot counts it serves and its chain. Default `"full"`. |
 | `input_holds_stc_rows` | A fresh ciphertext also holds the bootstrap's StC rows, so the stages before the first bootstrap have those levels too. Default `False`. |
+| `boot_stc_primes` | The number of primes in the bootstrap's StC section. Default `None`: one per DFT level, or, in a pipeline with `HomFusedBootstrap` ops, the primes that put a fused bootstrap's output on q0. A pipeline that uses levels between a fused bootstrap and the next one sets it. |
 
 Fields populated during serialization:
 - `boot_params`,

@@ -707,57 +707,62 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
 
 
-def test_nj_conv_clear_convolves_the_first_part_into_both():
+@pytest.mark.parametrize("kernel, pad", [(3, 1), (5, 2)])
+def test_nj_conv_clear_convolves_the_first_part_into_both(kernel, pad):
     """HomNjConv on the first half of a map's values in NjLayout gives torch's conv2d of the channels it reads, as
     both halves of the output map's values."""
     from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
 
     generator = torch.Generator().manual_seed(0)
+    layout = NjLayout(4, 2, pad)
     maps = torch.rand(4, 16, 16, generator=generator, dtype=torch.float64)
-    weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    weight = torch.rand(4, 2, kernel, kernel, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(4, generator=generator, dtype=torch.float64)
-    values = NjLayout(4, 2).pack(maps)[:1024]                # the first 2 channels
-    out = HomNjConv().set_data(weight, bias)(values)
+    values = layout.pack(maps)[:1024]                # the first 2 channels
+    out = HomNjConv(pad).set_data(weight, bias)(values)
     assert out.shape == (2, 1024)
-    expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=1)[0]
-    torch.testing.assert_close(NjLayout(4, 2).unpack(out.reshape(-1)), expected)
+    expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=kernel // 2)[0]
+    torch.testing.assert_close(layout.unpack(out.reshape(-1)), expected)
 
 
 @pytest.mark.parametrize("input_order", ["natural", "s1"])
-def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_order):
+@pytest.mark.parametrize("kernel, phases, pad", [(3, 2, 1), (5, 2, 1), (5, 1, 2)])
+def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_order, kernel, phases, pad):
     """Two tails, a conv and a per-channel scale, on a map whose values off the image positions hold junk: each output
-    is its tail's map, x + i y of its values, and the junk is left out."""
+    is its tail's map, x + i y of its values, and the junk is left out. A 5 x 5 kernel reads one row and column beyond
+    a sub-image at 2 phases and two at 1 phase, where the layout's pad is 2."""
     from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
     from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
 
     generator = torch.Generator().manual_seed(0)
-    layout = NjLayout(2, 2)
-    maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64)
-    weight = torch.rand(2, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    layout, side = NjLayout(2, phases, pad), 8 * phases
+    maps = torch.rand(2, side, side, generator=generator, dtype=torch.float64)
+    weight = torch.rand(2, 2, kernel, kernel, generator=generator, dtype=torch.float64) - 0.5
     bias, scale = torch.rand(2, generator=generator, dtype=torch.float64), torch.tensor([2., -3.], dtype=torch.float64)
-    values = layout.pack(maps) + (layout.pack(torch.ones(2, 16, 16, dtype=torch.float64)) == 0) * 7.0
+    values = layout.pack(maps) + (layout.pack(torch.ones(2, side, side, dtype=torch.float64)) == 0) * 7.0
     if input_order == "s1":
         values = bit_reverse_slices(values)
     tails = [{"kind": "conv", "stride": 1}, {"kind": "scale"}]
-    op = HomFusedSlotsToCoefs(tails, (7,), input_order, 2 ** 28).set_data(weight, bias, scale)
+    op = HomFusedSlotsToCoefs(tails, (7,), input_order, 2 ** 28, pad).set_data(weight, bias, scale)
     out = op(values.reshape(2, -1))
     assert out.shape == (2, layout.size // 2)
-    expected = (torch.nn.functional.conv2d(maps[None], weight, bias, padding=1)[0], maps * scale[:, None, None])
+    expected = (torch.nn.functional.conv2d(maps[None], weight, bias, padding=kernel // 2)[0],
+                maps * scale[:, None, None])
     for tail_out, tail_expected in zip(out, expected):
         torch.testing.assert_close(layout.unpack(torch.cat((tail_out.real, tail_out.imag))), tail_expected)
         assert torch.all(torch.cat((tail_out.real, tail_out.imag)) == layout.pack(tail_expected))
 
 
 @pytest.mark.parametrize("out_channels, kernel, stride, match", [
-    (2, 5, 1, "kernel must be odd, with kernel // 2 at most"),
+    (2, 5, 1, "read at most the layout's pad"),
     (2, 2, 1, "kernel must be odd"),
     (2, 3, 2, "stride must divide"),
     (8, 3, 1, "must fit the input map's 256 values"),
 ], ids=["kernel beyond the padding", "even kernel", "stride", "output size"])
 def test_fused_conv_tail_refuses_what_the_layout_cannot_hold(out_channels, kernel, stride, match):
-    """On a map of 2 channels at 1 phase, a conv tail is refused when its kernel reaches more than one row or column
-    beyond a pixel or is even, when its stride does not divide the phases, and when its output map holds more than
-    twice the input map's values."""
+    """On a map of 2 channels at 1 phase and pad 1, a conv tail is refused when its kernel reads more than one row or
+    column beyond a sub-image or is even, when its stride does not divide the phases, and when its output map holds
+    more than twice the input map's values."""
     from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
 
     op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": stride}], (7,), "natural", 2 ** 28).set_data(

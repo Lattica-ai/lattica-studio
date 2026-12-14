@@ -34,7 +34,10 @@ This folder contains model-oriented operators used to build encrypted inference 
   `n_slots`-dependent ops after it.
 - `HomNjConv` takes the first `n_slots` values of a map in `NjLayout` (natural order) and returns the output map's
   `2 n_slots` values as `(2, n_slots)`. `NjLayout` keeps a `(C, 8p, 8p)` map as `C p**2` slices of 128 values, one
-  8 x 8 sub-image each, the layout `HomFusedBootstrap` and `HomFusedSlotsToCoefs` work on.
+  8 x 8 sub-image each, the layout `HomFusedBootstrap` and `HomFusedSlotsToCoefs` work on. Its `pad` is the number of
+  zeros after each row of a sub-image (at most 3), which the fused convolutions read as their zero padding: a conv
+  tail of kernel size `k` on a map at `p` phases needs `pad >= ceil((k // 2) / p)`. One network uses one `pad` for
+  all its maps.
 
 ## Parameterization notes
 

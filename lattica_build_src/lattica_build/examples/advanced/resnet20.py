@@ -29,9 +29,10 @@ from lattica_build.params.params import HomParams
 
 N = 2 ** 15
 PT_SCALE = 2 ** 26
-# One word of two 26-bit primes. With the "nj" profile's 4 StC primes and the 26-bit prime of its base word, a
-# bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and the convolutions. The input has the
-# same 7: the first conv, its ReLU (4), S1 in one level and the convolutions.
+# One word of two 26-bit primes. A bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and
+# the convolutions. They come from the chain's StC primes, this word and the 26-bit prime of the "nj" profile's base
+# word, so the chain gets 4 StC primes. The input has the same 7 levels: the first conv, its ReLU (4), S1 in one level
+# and the convolutions.
 Q_LIST_PRECISION = ((52, 26),)
 # 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
 N_SPECIAL_PRIMES = 5

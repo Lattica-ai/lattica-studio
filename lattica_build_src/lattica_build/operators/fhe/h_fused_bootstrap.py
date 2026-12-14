@@ -22,7 +22,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
     returns the activation's values instead: (2 n_slots,) in S1 order, which needs 2 n_slots <= internal_n.
 
-    Input: a coefficient-encoded map in NjLayout(C, p), (n_slots,) for its 2 n_slots values (in the clear,
+    Input: a coefficient-encoded map in NjLayout(C, p, pad), (n_slots,) for its 2 n_slots values (in the clear,
     x + i y as HomFusedSlotsToCoefs outputs it). data: the activation [C, degree + 1], one series per channel, lowest
     degree first, then the tails' tensors as HomFusedSlotsToCoefs takes them. Output: as HomFusedSlotsToCoefs's.
     Levels: after EvalMod the ciphertext holds the StC rows, the pipeline's and the base word; the activation's levels,
@@ -36,13 +36,15 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         activation_bound: The bound on |s| that t = s / activation_bound keeps in [-1, 1].
         log_delta: The chain's log_delta for the input's slot count: the bootstrap's headroom q0 / |m| in bits.
         target_output_scale: The tails' output scale: required with tails, None without.
+        pad: The layouts' pad (NjLayout).
     """
 
     OP_TYPE = HomOpType.FusedBootstrap
 
     def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int,
-                 target_output_scale: int | None = None) -> None:
-        super().__init__(tails, s1_levels, "s1", target_output_scale)   # EvalMod leaves the values in S1 order
+                 target_output_scale: int | None = None, pad: int = 1) -> None:
+        # EvalMod leaves the values in S1 order
+        super().__init__(tails, s1_levels, "s1", target_output_scale, pad)
         if bool(tails) != (target_output_scale is not None):
             raise ValueError("HomFusedBootstrap takes a target_output_scale with tails and none without")
         self.activation_bound = activation_bound
@@ -54,20 +56,24 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
                              f"{input.tensor_shape}")
         activation, *tails_data = self._data()
         size = 2 * input.tensor_shape[0]
-        layout = NjLayout.of_size(activation.shape[0], size)
+        layout = NjLayout.of_size(activation.shape[0], size, self.pad)
         if self.tails:
             return self._tails_output(input, layout, tails_data, internal_n)
         if size > internal_n:
             raise ValueError(f"the activation's {size} values must fit the ring's {internal_n} slots")
         return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
 
+    def levels_after_eval_mod(self) -> int:
+        """The levels the bootstrap runs after EvalMod: the activation's and, with tails, one per S1 level and one for
+        the tails."""
+        activation_levels = math.ceil(math.log2(self._data()[0].shape[-1]))
+        return activation_levels + (len(self.s1_levels) + 1 if self.tails else 0)
+
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         if hom_params.real_boot or hom_params.slim_boot:
             raise ValueError("HomFusedBootstrap needs real_boot=False and slim_boot=False")
         mod_chain = hom_params.mod_chain
-        num_levels = math.ceil(math.log2(self._data()[0].shape[-1]))
-        if self.tails:
-            num_levels += len(self.s1_levels) + 1
+        num_levels = self.levels_after_eval_mod()
         stc_rows = mod_chain.section_rows["boot_stc"]
         rows = stc_rows + mod_chain.section_rows["pipeline"] + mod_chain.section_rows["boot_base"]
         cols = mod_chain.full_active_cols[rows].tolist()
@@ -87,7 +93,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     def forward_clear(self, input):
         activation, *tails_data = self._data()
         channels, n_coefs = activation.shape
-        layout = NjLayout.of_size(channels, 2 * input.shape[-1])
+        layout = NjLayout.of_size(channels, 2 * input.shape[-1], self.pad)
         d = 2.0 ** self.log_delta
         s = d * torch.sin(2 * math.pi * torch.cat((input.real, input.imag)) / d) / (2 * math.pi)
         polynomials = HomPolyEvalElementwise(dims=(channels, 1, 1, n_coefs)).set_data(activation)

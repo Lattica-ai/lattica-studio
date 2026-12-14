@@ -119,7 +119,8 @@ def test_a_chain_row_wider_than_the_word_limit_is_refused():
 def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     """The "nj" profile's chain at N = 2**15 (bootstraps at 2**12 to 2**14 slots, one pipeline word of two 26-bit
     primes, 5 special primes of 61 bits) keeps every word below 2**62. A fresh input holding the StC rows and a fused
-    bootstrap's activation, S1 and tails both have 7 levels: the bootstrap's output is on q0 alone, at its target scale.
+    bootstrap's activation, S1 and tails both have 7 levels, for which the chain gets 4 StC primes (2 for a bootstrap of
+    5 levels): the bootstrap's output is on q0 alone, at its target scale.
     A bootstrap of 3 levels, fewer than the 4 StC primes, leaves the first StC prime out: EvalMod ends at the second
     one's scale, and the output holds the pipeline's word and the base word. Serialization keeps the profile and the
     special primes."""
@@ -127,7 +128,11 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
                        real_boot=False, boot_precision="nj", input_holds_stc_rows=True)
     params.boot_params = BootstrappingParams.for_slot_counts(False, False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n,
-                                                             special_bits=5 * 61, precision="nj")
+                                                             special_bits=5 * 61, precision="nj", fused_levels=7,
+                                                             pipeline_primes=2)
+    assert params.boot_params.stc_primes == 4
+    assert BootstrappingParams.for_slot_counts(False, False, {2 ** 14}, n=n, special_bits=5 * 61, precision="nj",
+                                               fused_levels=5, pipeline_primes=2).stc_primes == 2
     chain = params.mod_chain = ModulusChain(params)
     rows = chain.section_rows
     q_rows = [row for name in rows if name != "special_primes" for row in rows[name]]
