@@ -51,7 +51,7 @@ class HomParams:
     # Bootstrapping: the BOOT_PRECISIONS profile, which sets the bootstrap's precision and chain.
     boot_precision: str = "full"
     # Fresh input ciphertexts also hold the bootstrap's StC primes, as SLIM's do: more levels before the first
-    # bootstrap, e.g. a ResNet stem without one.
+    # bootstrap, for layers that run without one.
     input_holds_stc_rows: bool = False
     # Fresh input ciphertexts also hold this many of EvalMod's primes, the last ones it consumes, which the chain
     # consumes right before the StC rows: more levels for layers before the first bootstrap.

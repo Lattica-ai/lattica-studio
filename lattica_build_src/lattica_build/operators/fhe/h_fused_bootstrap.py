@@ -23,6 +23,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     t = s / activation_bound, so its coefficients must take the inverse sine. Then HomFusedSlotsToCoefs's S1 and tails
     run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
     returns the activation's values instead, all the map's in S1 order as one value, which must fit the ring's slots.
+    In the clear they are zero off the image positions; the ciphertext holds other values there.
 
     Input: a coefficient-encoded map in NjLayout at `phases` phases, as HomFusedSlotsToCoefs outputs it: (n_slots,)
     for a padded map's 2 n_slots values or a dense map's n_slots. data: the activation [channels, degree + 1], one
@@ -60,7 +61,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     def own_axes(self):
         return 1
 
-    def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
+    def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         if len(input.tensor_shape) != 1:
             raise ValueError(f"HomFusedBootstrap takes its input map coefficient-encoded, as (n_slots,); got "
                              f"{input.tensor_shape}")
