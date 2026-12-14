@@ -74,7 +74,6 @@ class HomConvBase(HomOp):
         if beta is None:
             beta = torch.zeros(mean.shape)
         scale = gamma / (var + eps) ** 0.5
-        delta = torch.as_tensor(delta, dtype=scale.dtype)
         return weight * (delta * scale).view(-1, 1, 1, 1), delta * (beta + (bias - mean) * scale)
 
     def _clear_conv2d(self, x, stride, padding, groups=1):

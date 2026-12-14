@@ -125,11 +125,12 @@ class _Block(HomOp):
         # the block's maps: 32 x 32 in layer 1, then half the side per layer
         phases = LAYOUTS[1].phases >> (layer - 1)
         self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases,
-                                       MESSAGE_SCALE).set_data(torch.tensor(RELU[f"L{layer}B{block}r1"]), *data)
+                                       MESSAGE_SCALE).set_data(
+            torch.tensor(RELU[f"L{layer}B{block}r1"], dtype=torch.float64), *data)
         tails, data = next_tails
         self.relu2 = HomFusedBootstrap(tails, S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases,
                                        MESSAGE_SCALE if tails else None).set_data(
-            torch.tensor(RELU[f"L{layer}B{block}r2"]), *data)
+            torch.tensor(RELU[f"L{layer}B{block}r2"], dtype=torch.float64), *data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.relu2(self.relu1(x[0]) + x[1])
