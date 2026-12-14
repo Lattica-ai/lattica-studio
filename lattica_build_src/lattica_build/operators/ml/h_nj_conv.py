@@ -4,11 +4,9 @@ import math
 from dataclasses import dataclass
 
 import torch
-import torch.nn.functional as functional
 
-from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.operators.ml.h_conv import HomSlotConv
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 SLICE = 128        # values per slice
@@ -61,6 +59,13 @@ class NjLayout:
         slots = 1 << (slots - 1).bit_length()
         return [cls.of_size(2 * slots, phases, pad) for _, phases in maps]
 
+    @classmethod
+    def of_map(cls, channels: int, height: int, width: int, pad: int = 1) -> "NjLayout":
+        """The layout of a (channels, height, width) map."""
+        if height != width or height % SUB:
+            raise ValueError(f"NjLayout holds square maps whose side is a multiple of {SUB}; got {height} x {width}")
+        return cls(channels, height // SUB, pad)
+
     @property
     def row(self) -> int:
         """The coefficient distance between two rows of a sub-image."""
@@ -69,6 +74,20 @@ class NjLayout:
     @property
     def size(self) -> int:
         return self.channels * self.phases ** 2 * SLICE
+
+    @property
+    def height(self) -> int:
+        return SUB * self.phases
+
+    @property
+    def width(self) -> int:
+        return SUB * self.phases
+
+    def conv_output(self, channels: int, output_hw, n_slots: int) -> "NjLayout":
+        """The layout of a conv's (channels, *output_hw) output: the smallest map that holds the channels in whole
+        ciphertexts of n_slots slots."""
+        needed = NjLayout.of_map(channels, *output_hw, self.pad)
+        return NjLayout.of_size(-(-needed.size // n_slots) * n_slots, needed.phases, self.pad)
 
     def slot(self, channel, row, column):
         """The position of each (channel, row, column); takes ints or index arrays, numpy or torch."""
@@ -100,54 +119,50 @@ class NjLayout:
         return values[..., self.slot_map()]
 
 
-class HomNjConv(HomOp):
-    """A convolution with zero padding kernel // 2 and stride 1 between two maps in NjLayout at `phases` phases, from
-    one ciphertext of n_slots values to two.
+class HomNjConv(HomSlotConv):
+    """A convolution between two maps in NjLayout, in the slot domain (HomSlotConv).
 
-    data: weight [out_channels, in_channels, kernel, kernel], kernel odd, and bias [out_channels].
-    Input: the first n_slots values (natural order) of a map in NjLayout, which hold its first channels; the conv
-    reads the first in_channels of them. Output: the 2 n_slots values (natural order) of the map of the channels
-    they hold, as two parts, (2, n_slots). Its first out_channels channels are the conv's and the others are zero,
-    as is an output position off the image. One level; the scale is kept.
+    Input: a ciphertext of n slots whose first values are the input map's, in natural order: (n,).
+    Output: the values, in natural order, of the smallest map that holds the conv's channels in whole ciphertexts of
+    n slots: (n,) for one ciphertext, (parts, n) for several, when no single ciphertext holds the map. A map that one
+    ciphertext holds takes its input at the map's size. The map's first out_channels channels are the conv's and the
+    others are zero, as is an output position off the image. One level; the scale is kept.
 
     Args:
-        phases: The maps' phases.
-        pad: The layouts' pad (NjLayout).
+        pad: The layouts' pad (NjLayout). The other arguments are HomSlotConv's.
     """
 
     OP_TYPE = HomOpType.NjConv
 
-    def __init__(self, phases: int, pad: int = 1) -> None:
-        super().__init__()
-        self.phases = phases
+    def __init__(self, kernel_shape, image_hw, stride=(1, 1), padding=(0, 0), dilation=(1, 1),
+                 with_modswitch: bool = True, bias: bool = False, pad: int = 1) -> None:
+        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias)
         self.pad = pad
 
     def _layouts(self, n_slots: int) -> tuple[NjLayout, NjLayout]:
-        """The layout of the channels that the input's n_slots values hold, and the output map's."""
-        source = NjLayout.of_size(n_slots, self.phases, self.pad)
-        output = NjLayout.of_size(2 * n_slots, self.phases, self.pad)
-        out_channels, in_channels = self._require_clear_data()[0].shape[:2]
-        if in_channels > source.channels or out_channels > output.channels:
-            raise ValueError(f"HomNjConv reads {in_channels} channels and outputs {out_channels} at {self.phases} "
-                             f"phases; {n_slots} values hold {source.channels}, and the output map "
-                             f"{output.channels}")
-        return source, output
+        """The layout of the input's channels, in a ciphertext of n_slots slots, and the output map's."""
+        out_channels, in_channels = self.kernel_shape[:2]
+        source = NjLayout.of_map(in_channels, *self.image_hw, self.pad)
+        if source.size > n_slots:
+            raise ValueError(f"HomNjConv reads a map of {source.size} values from {n_slots}")
+        return source, source.conv_output(out_channels, self.output_hw, n_slots)
 
-    def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
+    def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
         if input.tensor_shape != (n_slots,):
-            raise ValueError(f"HomNjConv takes the first n_slots values of a map as (n_slots,); got "
+            raise ValueError(f"HomNjConv takes the ciphertext that holds its input map as (n_slots,); got "
                              f"{input.tensor_shape}")
-        self._layouts(n_slots)
-        return input.make_copy(tensor_shape=(2, n_slots), n_axis=1)
-
-    def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
-        return infer_optional_modswitch(hom_params, input, with_modswitch=True, rows_budget=None, op_scale_up=None)
+        _, output = self._layouts(n_slots)
+        if output.size == n_slots:
+            return input.make_copy()
+        if internal_n is not None and output.size <= internal_n:
+            raise ValueError(f"one ciphertext holds the output map's {output.size} values: give the input at "
+                             f"{output.size} slots; got {n_slots}")
+        return input.make_copy(tensor_shape=(output.size // n_slots, n_slots), n_axis=1)
 
     def forward_clear(self, input):
-        weight, bias = (tensor.to(input) for tensor in self._require_clear_data())
         n_slots = input.shape[-1]
         source, output = self._layouts(n_slots)
-        x = source.unpack(input)[:weight.shape[1]]
-        y = functional.conv2d(x[None], weight, bias, padding=weight.shape[-1] // 2)[0]
-        return output.pack(y).reshape(2, n_slots)
+        y = self._clear_conv2d(source.unpack(input)[None], stride=self.stride, padding=self.padding)[0]
+        values = output.pack(y)
+        return values if output.size == n_slots else values.reshape(-1, n_slots)

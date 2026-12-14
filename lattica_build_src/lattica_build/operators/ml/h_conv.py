@@ -84,6 +84,44 @@ class HomConvBase(HomOp):
                                  dilation=self.dilation, groups=groups)
 
 
+class HomSlotConv(HomConvBase):
+    """A convolution in the slot domain between two maps, each held in a ciphertext's slots by a layout (MuxLayout,
+    NjLayout): one matrix multiply, in one level. A subclass gives the layouts and the output's shape.
+
+    kernel_shape: (C_out, C_in, kh, kw). image_hw: (H, W) of the input. bias: a per-channel bias after the weight,
+    added at every position of its channel.
+    """
+
+    def __init__(self, kernel_shape, image_hw,
+                 stride: int | Tuple[int, int] = (1, 1),
+                 padding: int | Tuple[int, int] = (0, 0),
+                 dilation: int | Tuple[int, int] = (1, 1),
+                 with_modswitch: bool = True,
+                 bias: bool = False) -> None:
+        super().__init__()
+        self.kernel_shape = tuple(kernel_shape)
+        self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
+        self.with_modswitch = with_modswitch
+        self.bias = bias
+
+    def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
+        return infer_optional_modswitch(hom_params, input, with_modswitch=self.with_modswitch,
+                                        rows_budget=None, op_scale_up=None)
+
+    def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomSlotConv":
+        name = type(self).__name__
+        assert tuple(weight.shape) == self.kernel_shape, (
+            f"{name} weight should be {self.kernel_shape}, got {tuple(weight.shape)}")
+        if not self.bias:
+            assert bias is None, f"{name} defined with bias=False, but got a bias"
+            return super().set_data(weight)
+        assert bias is not None, f"{name} defined with bias=True, but the bias is missing"
+        bias = torch.as_tensor(bias, dtype=torch.float64)
+        assert bias.shape == (self.kernel_shape[0],), (
+            f"{name} bias should be 1D of length {self.kernel_shape[0]}, got {tuple(bias.shape)}")
+        return super().set_data(weight, bias)
+
+
 class HomConv(HomConvBase):
     """Base homomorphic 2D convolution operator.
 
