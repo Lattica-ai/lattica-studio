@@ -40,7 +40,7 @@ This folder contains model-oriented operators used to build encrypted inference 
   8 x 8 sub-image each, the layout `HomFusedBootstrap` and `HomFusedSlotsToCoefs` work on. Its `pad` is the number of
   zeros after each row of a sub-image (at most 3), which the fused convolutions read as their zero padding: a conv
   tail of kernel size `k` on a map at `p` phases needs `pad >= ceil((k // 2) / p)`. One network uses one `pad` for
-  all its maps. The three ops take the map's `phases`. A map has the channels that its values hold, and a layer may
+  all its maps. The two fused ops take the map's `phases`. A map has the channels that its values hold, and a layer may
   use fewer of them: it reads and writes the map's first channels, and the others stay zero.
 
 ## Parameterization notes
