@@ -30,8 +30,7 @@ This folder contains FHE lifecycle operators that change ciphertext state (level
 - `Bootstrap`/`HomRingSwitch` use refreshed level state from bootstrap tracing.
 - `HomModSwitch` consumes level by dropping primes and scales down by dropped-prime product.
 - `HomFusedSlotsToCoefs` and `HomFusedBootstrap` return one tail's coefficient-encoded map as `(n_out,)`, several
-  stacked as `(n_tails, n_out)`; a `HomFusedBootstrap` without tails returns the activation's values: `(n,)` when they fit the ring's slots, and a
-  padded map that fills them twice as its two parts `(2, n)`. The tails take
+  stacked as `(n_tails, n_out)`; a `HomFusedBootstrap` without tails returns the activation's values. The tails take
   one level per S1 level plus one, from the bootstrap's StC rows and then the pipeline's, and land on
   `target_output_scale`.
 

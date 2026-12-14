@@ -39,8 +39,8 @@ class HomFusedSlotsToCoefs(HomOp):
         input_order: "natural" or "s1" (NjLayout).
         target_output_scale: The output's scale.
         dense: The input map is in the dense NjLayout.
-        padded_tails: The tails read a dense input, which must fill the ring's slots, in the padded layout, which S1's
-            first level moves it to. False: they read the map in the input's layout.
+        padded_tails: The tails read a dense input, which must be in S1 order and fill the ring's slots, in the padded
+            layout, which S1's first level moves it to. False: they read the map in the input's layout.
     """
 
     OP_TYPE = HomOpType.FusedSlotsToCoefs
@@ -50,8 +50,8 @@ class HomFusedSlotsToCoefs(HomOp):
         super().__init__()
         if input_order not in ("natural", "s1"):
             raise ValueError(f"input_order must be 'natural' or 's1'; got {input_order!r}")
-        if padded_tails and not dense:
-            raise ValueError("padded_tails takes a dense input")
+        if padded_tails and not (dense and input_order == "s1"):
+            raise ValueError("padded_tails takes a dense input in S1 order")
         self.tails = tails
         self.s1_levels = tuple(s1_levels)
         self.input_order = input_order
