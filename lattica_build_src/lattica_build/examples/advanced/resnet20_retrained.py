@@ -8,5 +8,4 @@ from lattica_build.examples.advanced.resnet20 import DATA, Relus
 
 class Pipeline(resnet20.Pipeline):
     RELUS = Relus.from_json(DATA / "resnet20_retrained.json")
-    BOOT_PRECISION = "nj8"
     WEIGHTS = DATA / "resnet20_retrained.pt"
