@@ -20,6 +20,11 @@ def next_pow2(x: int) -> int:
     return 1 << (max(int(x), 1) - 1).bit_length()
 
 
+def _as_plaintext_tensor(value) -> torch.Tensor:
+    dtype = torch.complex128 if torch.as_tensor(value).is_complex() else torch.float64
+    return torch.as_tensor(value, dtype=dtype)
+
+
 @dataclass(frozen=True)
 class MuxLayout:
     """A (C, H, W) map in one ciphertext of n_slots slots.
@@ -67,8 +72,7 @@ class MuxLayout:
 
     def pack(self, x) -> torch.Tensor:
         """A (C, H, W) map as the slot vector a client encrypts."""
-        dtype = torch.complex128 if torch.as_tensor(x).is_complex() else torch.float64
-        x = torch.as_tensor(x, dtype=dtype)
+        x = _as_plaintext_tensor(x)
         assert tuple(x.shape) == (self.channels, self.height, self.width), (
             f"pack expects {(self.channels, self.height, self.width)}, got {tuple(x.shape)}")
         vec = x.new_zeros(self.n_slots)
@@ -77,8 +81,7 @@ class MuxLayout:
 
     def pack_channels(self, values) -> torch.Tensor:
         """A per-channel vector (C,) at every pixel of its channel, as slots."""
-        dtype = torch.complex128 if torch.as_tensor(values).is_complex() else torch.float64
-        values = torch.as_tensor(values, dtype=dtype)
+        values = _as_plaintext_tensor(values)
         assert tuple(values.shape) == (self.channels,), (
             f"pack_channels expects {(self.channels,)}, got {tuple(values.shape)}")
         return self.pack(values[:, None, None].expand(self.channels, self.height, self.width))
@@ -159,15 +162,15 @@ class HomMuxConv(HomConvBase):
                                         rows_budget=None, op_scale_up=None)
 
     def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomMuxConv":
-        if weight.is_complex() or (bias is not None and torch.as_tensor(bias).is_complex()):
-            raise ValueError("HomMuxConv weights and bias must be real")
+        if weight.is_complex():
+            raise ValueError("HomMuxConv weights must be real")
         assert tuple(weight.shape) == self.kernel_shape, (
             f"mux conv weight should be {self.kernel_shape}, got {tuple(weight.shape)}")
         if not self.bias:
             assert bias is None, "HomMuxConv defined with bias=False, but got a bias"
             return super().set_data(weight)
         assert bias is not None, "HomMuxConv defined with bias=True, but the bias is missing"
-        bias = torch.as_tensor(bias, dtype=torch.float64)
+        bias = _as_plaintext_tensor(bias)
         assert bias.shape == (self.kernel_shape[0],), (
             f"mux conv bias should be 1D of length {self.kernel_shape[0]}, got {tuple(bias.shape)}")
         return super().set_data(weight, bias)
@@ -182,7 +185,7 @@ class HomMuxConv(HomConvBase):
         batch = input.shape[:-1]
         x = input_layout.unpack(input.reshape(-1, input.shape[-1]))
         y = self._clear_conv2d(x, stride=self.stride, padding=self.padding)
-        out = torch.zeros(y.shape[0], output_layout.n_slots, dtype=input.dtype, device=input.device)
+        out = y.new_zeros((y.shape[0], output_layout.n_slots))
         out[:, output_layout.slot_map()] = y
         return out.reshape(*batch, out.shape[-1])
 

@@ -313,9 +313,11 @@ def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding):
     assert int((out != 0).sum()) <= expected.numel()
 
     conv_bias = HomMuxConv((c_out, c_in, kernel, kernel), hw, stride=stride, padding=padding, bias=True)
-    conv_bias.set_data(weight, bias)
-    out = conv_bias.forward_clear(vec)
-    assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected + bias[:, None, None])
+    output_slots = MuxLayout(c_out, *conv.output_hw).slot_map()
+    for channel_bias in (bias, torch.complex(bias, -bias)):
+        conv_bias.set_data(weight, channel_bias)
+        out = conv_bias.forward_clear(vec)
+        torch.testing.assert_close(out[output_slots], expected + channel_bias[:, None, None])
 
 
 @pytest.mark.parametrize("delta", [1.0, 0.25])
