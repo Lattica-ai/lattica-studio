@@ -162,11 +162,6 @@ class HomomorphicPipeline:
             graph_bytes, tensors_bytes = self.load(getattr(artifact, "path", artifact))
         graph = json.loads(graph_bytes)['pipeline_sections']
         tensors = safetensors_load(tensors_bytes)
-        # the complex tensors the metadata lists are stored as their real view [..., 2]; the header is the 8-byte
-        # little-endian length of a JSON object, then that object
-        header = json.loads(tensors_bytes[8:8 + int.from_bytes(tensors_bytes[:8], "little")])
-        for name in json.loads(header.get("__metadata__", {}).get("complex_tensors", "[]")):
-            tensors[name] = torch.view_as_complex(tensors[name])
 
         def resolve_data(section, path):
             node = graph[section]

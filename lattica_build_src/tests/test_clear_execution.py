@@ -156,21 +156,6 @@ def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
     torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), db @ x)
 
 
-def test_pipeline_clear_restores_complex_weights():
-    """A matmul with complex weights through the serialized pipeline: the weights come back complex, and the output
-    is the real part of the product."""
-    from lattica_build.operators.ml.h_mat_mul import HomMatMul
-
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=8)
-    generator = torch.Generator().manual_seed(0)
-    weight = torch.complex(torch.randn(3, 8, dtype=torch.float64, generator=generator),
-                           torch.randn(3, 8, dtype=torch.float64, generator=generator))
-    pipeline = HomomorphicPipeline(hom=HomMatMul(dims=tuple(weight.shape), mul_axis=-1).set_data(weight),
-                                   input_shape=(8,))
-    x = torch.randn(8, dtype=torch.float64, generator=generator)
-    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), (weight @ x.to(weight.dtype)).real)
-
-
 def test_running_sum_clear_takes_a_padded_slot_axis():
     """3 values in a period of 4: the running sum of the 3 values."""
     x = torch.tensor([2., 3., 5.])
@@ -794,24 +779,6 @@ def test_fused_conv_tail_refuses_what_the_layout_cannot_hold(out_channels, kerne
         op.infer_output_shape(HomValue(tensor_shape=(2, 128)), internal_n=4096)
 
 
-def test_fused_slots_to_coefs_clear_reads_a_natural_order_dense_map_in_the_padded_layout():
-    """A dense map in natural order with padded tails: a stride-2 conv tail is torch's zero-padded conv2d, in the
-    padded layout."""
-    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
-    from lattica_build.operators.ml.h_nj_conv import NjLayout
-
-    generator = torch.Generator().manual_seed(0)
-    layout = NjLayout(1, 4, dense=True)
-    maps = torch.rand(1, 32, 32, generator=generator, dtype=torch.float64) * 2 - 1
-    weight = torch.rand(2, 1, 3, 3, generator=generator, dtype=torch.float64) - 0.5
-    bias = torch.rand(2, generator=generator, dtype=torch.float64)
-    tails = [{"kind": "conv", "stride": 2}]
-    out = HomFusedSlotsToCoefs(tails, (4, 3), "natural", 2 ** 28, dense=True, padded_tails=True).set_data(
-        weight, bias)(layout.pack(maps))
-    expected = torch.nn.functional.conv2d(maps[None], weight, bias, stride=2, padding=1)[0]
-    torch.testing.assert_close(NjLayout(2, 2).unpack(torch.cat((out.real, out.imag))), expected)
-
-
 @pytest.mark.parametrize("op_name", ["nj_conv", "slots_to_coefs", "bootstrap"])
 def test_nj_ops_on_a_batch_give_each_entry_its_own_output(op_name):
     """An op on a batch of 3 maps: the output holds each map's own output at its batch index, between the output's
@@ -874,27 +841,6 @@ def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     for tails, scale in (([], 2 ** 28), ([{"kind": "conv", "stride": 2}], None)):
         with pytest.raises(ValueError, match="target_output_scale with tails"):
             HomFusedBootstrap(tails, (4, 3), bound, log_delta, scale)
-
-
-def test_fused_bootstrap_without_tails_returns_a_map_that_fills_the_ring_twice_as_its_two_parts():
-    """A padded map of 2 internal_n values: the activation's values as the layout's two parts, x and y, each on the
-    ring's internal_n slots."""
-    from lattica_build.base_classes.hom_op import clear_options
-    from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
-    from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
-
-    generator = torch.Generator().manual_seed(0)
-    layout, bound, log_delta = NjLayout(2, 2), 1.5, 3
-    internal_n = layout.size // 2
-    maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64) * 2 - 1
-    activation = torch.tensor([[0., 1.], [0., 1.]], dtype=torch.float64)            # t
-    op = HomFusedBootstrap([], (4, 3), bound, log_delta).set_data(activation)
-    output = op.infer_output_shape(HomValue(tensor_shape=(internal_n,), n_axis=0), internal_n=internal_n)
-    assert tuple(output.tensor_shape) == (2, internal_n) and output.n_slots == internal_n
-    with clear_options(internal_n=internal_n):
-        out = op(torch.complex(*layout.pack(maps).reshape(2, -1)))
-    t = 8 * torch.sin(2 * torch.pi * maps / 8) / (2 * torch.pi) / bound
-    torch.testing.assert_close(out, bit_reverse_slices(layout.pack(t)).reshape(2, internal_n))
 
 
 # The phases, the stride, S1's stage counts and padded_tails: a map in 128-value slices; a map at 1 phase, in

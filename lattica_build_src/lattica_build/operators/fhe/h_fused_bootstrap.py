@@ -22,8 +22,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     a value m, D = 2**log_delta, and the activation evaluates a Chebyshev series per channel on
     t = s / activation_bound, so its coefficients must take the inverse sine. Then HomFusedSlotsToCoefs's S1 and tails
     run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
-    returns the activation's values instead, all the map's in S1 order: as one value when they fit the ring's slots,
-    and for a padded map that fills them twice as its x and y parts (the layout's slots_shape).
+    returns the activation's values instead, all the map's in S1 order as one value, which must fit the ring's slots.
 
     Input: a coefficient-encoded map in NjLayout(C, p, dense), as HomFusedSlotsToCoefs outputs it: (n_slots,) for a
     padded map's 2 n_slots values or a dense map's n_slots. data: the activation [C, degree + 1], one series per
@@ -67,12 +66,9 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         layout = NjLayout.of_size(activation.shape[0], size, self.dense)
         if self.tails:
             return self._tails_output(input, layout, tails_data, internal_n)
-        if size <= internal_n:
-            return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
-        if self.dense or size != 2 * internal_n:
-            raise ValueError(f"the activation's {size} values must fit the ring's {internal_n} slots, or fill them "
-                             f"twice as a padded map's two parts")
-        return input.make_copy(tensor_shape=layout.slots_shape, n_axis=1, n_slots=internal_n)
+        if size > internal_n:
+            raise ValueError(f"the activation's {size} values must fit the ring's {internal_n} slots")
+        return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         if hom_params.real_boot or hom_params.slim_boot:
@@ -108,8 +104,5 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         polynomials = HomPolyEvalElementwise(dims=(channels, 1, 1, n_coefs)).set_data(activation)
         x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
         if not self.tails:
-            values = bit_reverse_slices(layout.pack(x), layout.slice_size)
-            # outside a traced pipeline there is no ring size, and the values stay one value
-            internal_n = self._clear_option("internal_n", layout.size)
-            return values if layout.size <= internal_n else values.reshape(layout.slots_shape)
+            return bit_reverse_slices(layout.pack(x), layout.slice_size)
         return self._apply_tails(x, tails_data)
