@@ -224,8 +224,7 @@ class Pipeline(PipelineWrapper):
         """An RGB (3, 32, 32) image as the slot vector the client encrypts: the first half of its values in LAYOUTS[1]
         (channels zero-padded), which holds its 3 channels, in natural order."""
         layout = LAYOUTS[1]
-        padded = torch.nn.functional.pad(image, (0, 0, 0, 0, 0, layout.channels - image.shape[0]))
-        return layout.pack(padded)[:layout.size // 2]
+        return layout.pack(image)[:layout.size // 2]
 
     def _set_example_pt(self):
         self._img, self._category = self.load_cifar_sample()

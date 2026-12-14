@@ -20,7 +20,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     a value m, D = 2**log_delta, and the activation evaluates a Chebyshev series per channel on
     t = s / activation_bound, so its coefficients must take the inverse sine. Then HomFusedSlotsToCoefs's S1 and tails
     run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
-    returns the activation's values instead: (2 n_slots,) in S1 order, which needs 2 n_slots <= internal_n.
+    returns the activation's values instead: (2 n_slots,) in S1 order, which needs 2 n_slots <= internal_n. In the
+    clear they are zero off the image positions; the ciphertext holds other values there.
 
     Input: a coefficient-encoded map in NjLayout at `phases` phases, (n_slots,) for its 2 n_slots values (in the
     clear, x + i y as HomFusedSlotsToCoefs outputs it). data: the activation [channels, degree + 1], one series per
@@ -52,7 +53,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         self.activation_bound = activation_bound
         self.log_delta = log_delta
 
-    def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
+    def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         if len(input.tensor_shape) != 1:
             raise ValueError(f"HomFusedBootstrap takes its input map coefficient-encoded, as (n_slots,); got "
                              f"{input.tensor_shape}")
