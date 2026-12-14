@@ -11,7 +11,6 @@ from lattica_build.operators.client_ops import Softmax
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
-from lattica_build.operators.polynomials.h_square import HomSquare
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.params.params import DecompositionType, HomParams
 
@@ -75,9 +74,8 @@ class Pipeline(PipelineWrapper):
                 HomReshape((self.batch_size, 1, 1, shrink.shape[0])),
             ],
             hom=SequentialHomOp(
-                HomLinear(fc1_weight.shape, bias=False, with_modswitch=False,
-                          mul_scale=WEIGHT_SCALE).set_data(fc1_weight),
-                HomSquare(with_modswitch=False),
+                HomMatMul(fc1_weight.shape, with_modswitch=False, pt_scale=WEIGHT_SCALE,
+                          square=True).set_data(fc1_weight),
                 HomLinear(fc2_weight.shape, bias=False, with_modswitch=False,
                           mul_scale=WEIGHT_SCALE).set_data(fc2_weight),
             ),
