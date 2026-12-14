@@ -707,25 +707,50 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
 
 
-@pytest.mark.parametrize("kernel, pad, out_channels, dense", [(3, 1, 4, False), (5, 2, 4, False), (3, 1, 3, False),
-                                                              (3, 1, 4, True), (3, 1, 3, True)])
-def test_nj_conv_clear_convolves_the_first_channels_into_the_whole_map(kernel, pad, out_channels, dense):
-    """HomNjConv on the first n_slots values of a map in NjLayout gives torch's conv2d of the channels it reads, as
-    the output map's values: both halves of a padded map, or a dense map's n_slots values. With fewer output channels
-    than the map holds, the others are zero."""
+@pytest.mark.parametrize("out_channels, kernel, stride, padding, pad, n_slots, shape, dense", [
+    (4, (3, 3), 1, 1, 1, 1024, (2, 1024), False),      # the output map takes two ciphertexts
+    (4, (5, 5), 1, 2, 2, 1024, (2, 1024), False),      # a 5 x 5 kernel, on a layout with two zeros per row
+    (3, (3, 3), 1, 1, 1, 1024, (2, 1024), False),      # fewer channels than the output map holds: the others are zero
+    (2, (3, 3), 1, 1, 1, 1024, (1024,), False),        # the conv's channels fit the input's slots: one ciphertext
+    (4, (3, 3), 1, 1, 1, 2048, (2048,), False),        # the input at the map's size: one ciphertext
+    (8, (3, 3), 2, 1, 1, 1024, (1024,), False),        # stride 2, to half the resolution
+    (4, (5, 3), 1, (2, 1), 1, 2048, (2048,), False),   # a rectangular kernel
+    (4, (3, 3), 1, 1, 1, 1024, (1024,), True),         # dense maps: the output map fills one ciphertext
+    (3, (5, 5), 1, 2, 1, 1024, (1024,), True),         # dense maps, a 5 x 5 kernel and an unused channel
+], ids=["two ciphertexts", "5 x 5", "unused channel", "fits the input's slots", "input at the map's size", "stride 2",
+        "rectangular kernel", "dense", "dense 5 x 5"])
+def test_nj_conv_clear_gives_torchs_conv_in_the_output_layout(out_channels, kernel, stride, padding, pad, n_slots,
+                                                              shape, dense):
+    """HomNjConv on a ciphertext whose first values hold a map in NjLayout gives torch's conv2d as the output map's
+    values, in ciphertexts of the input's slot count. The map's channels beyond the conv's are zero."""
     from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
 
     generator = torch.Generator().manual_seed(0)
-    layout = NjLayout(4, 2, pad, dense)
-    n_slots = layout.slots_shape[-1]
-    maps = torch.rand(4, 16, 16, generator=generator, dtype=torch.float64)
-    weight = torch.rand(out_channels, 2, kernel, kernel, generator=generator, dtype=torch.float64) - 0.5
+    maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64)
+    weight = torch.rand(out_channels, 2, *kernel, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(out_channels, generator=generator, dtype=torch.float64)
-    out = HomNjConv(2, pad, dense).set_data(weight, bias)(layout.pack(maps)[:n_slots])
-    assert out.shape == layout.slots_shape
-    expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=kernel // 2)[0]
+    source = NjLayout(2, 2, pad, dense)
+    values = torch.zeros(n_slots, dtype=torch.float64)
+    values[:source.size] = source.pack(maps)
+    op = HomNjConv(weight.shape, (16, 16), stride=stride, padding=padding, bias=True, pad=pad,
+                   dense=dense).set_data(weight, bias)
+    out = op(values)
+    assert out.shape == shape
+    assert op.infer_output_shape(HomValue(tensor_shape=(n_slots,)), internal_n=min(n_slots, 2048)).tensor_shape == shape
+    expected = torch.nn.functional.conv2d(maps[None], weight, bias, stride=stride, padding=padding)[0]
+    layout = NjLayout.of_size(out.numel(), expected.shape[-1] // 8, pad, dense)
     torch.testing.assert_close(layout.unpack(out.reshape(-1))[:out_channels], expected)
     assert torch.all(out.reshape(-1) == layout.pack(expected))
+
+
+def test_nj_conv_refuses_two_ciphertexts_for_a_map_that_one_holds():
+    from lattica_build.operators.ml.h_nj_conv import HomNjConv
+
+    op = HomNjConv((4, 2, 3, 3), (16, 16), padding=1).set_data(torch.zeros(4, 2, 3, 3))
+    with pytest.raises(ValueError, match="one ciphertext holds the output map's 2048 values"):
+        op.infer_output_shape(HomValue(tensor_shape=(1024,)), internal_n=4096)
+    with pytest.raises(ValueError, match="reads a map of 1024 values from 512"):
+        op.infer_output_shape(HomValue(tensor_shape=(512,)), internal_n=4096)
 
 
 @pytest.mark.parametrize("input_order", ["natural", "s1"])

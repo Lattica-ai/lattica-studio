@@ -101,8 +101,9 @@ class _Stem(HomOp):
         super().__init__()
         layout = LAYOUTS[1]
         delta = DELTA_INITIAL
-        self.conv = HomNjConv(layout.phases, dense=layout.dense).set_data(
-            *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
+        weight, bias = _conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1]
+        self.conv = HomNjConv(weight.shape, (layout.height, layout.width), padding=1, bias=True,
+                              dense=layout.dense).set_data(weight, bias)
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
         coefs[:, ::2] = torch.tensor(RELU["stem"], dtype=torch.float64) / 2
         coefs[:, 1] += 0.5
