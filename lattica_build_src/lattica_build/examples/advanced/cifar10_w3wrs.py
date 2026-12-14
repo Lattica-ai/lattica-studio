@@ -131,8 +131,8 @@ def _bootstrap(model, i, s1_levels, message_scale):
     if i + 1 < len(CONVS):
         tail, data = _tail(model.convs[i + 1], model.norms[i + 1], relus, NAMES[i + 1], delta)
         tails = [tail]
-    return HomFusedBootstrap(tails, s1_levels, relus.s_max, relus.log_delta, message_scale if tails else None,
-                             layout.dense).set_data(coefs, *data)
+    return HomFusedBootstrap(tails, s1_levels, relus.s_max, relus.log_delta, layout.phases,
+                             message_scale if tails else None, dense=layout.dense).set_data(coefs, *data)
 
 
 def _head(model):
@@ -150,28 +150,28 @@ def _head(model):
 
 
 class _Graph(HomOp):
-    def __init__(self, model, s1_levels, boot_precision):
+    def __init__(self, model, s1_levels):
         super().__init__()
         relus = model.relus
         # a bootstrap's input scale, q0 / 2**log_delta, where every conv before a bootstrap puts its output
-        message_scale = 2 ** (BOOT_PRECISIONS[boot_precision].eval_mod_scale - relus.log_delta)
+        message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
         layout = LAYOUTS[0]
         weight, bias = _tail(model.convs[0], model.norms[0], relus, "stem", torch.ones(3, dtype=torch.float64))[1]
         # on the image's x copies (pack_image), tap (dy, dx) of channel c is tap (dy, 0) of copy 3 c + dx + 1
         on_copies = weight.new_zeros(layout.channels, 9, 3, 3)
         for c, d in itertools.product(range(3), range(3)):
             on_copies[:, 3 * c + d, :, 1] = weight[:, c, :, d]
-        self.stem_conv = HomNjConv(layout.dense).set_data(on_copies, bias)
+        self.stem_conv = HomNjConv(layout.phases, dense=layout.dense).set_data(on_copies, bias)
         self.stem_act, delta = _activation_op(relus, 0)
         weight, bias = _tail(model.convs[1], model.norms[1], relus, "L1", delta)[1]
-        self.conv1 = HomNjConv(layout.dense, CONVS[1][1]).set_data(weight, bias)
+        self.conv1 = HomNjConv(layout.phases, dense=layout.dense, stride=CONVS[1][1]).set_data(weight, bias)
         self.act1, delta = _activation_op(relus, 1)
         tail, data = _tail(model.convs[2], model.norms[2], relus, "L2", delta)
         conv, norm = model.reads["3"]
         read, read_data = _tail(conv, norm, relus, "L3", delta)
         # the stride-2 tails read layer 1's map in 64-value slices; S1 in one level (see the module docstring)
-        self.slots_to_coefs = HomFusedSlotsToCoefs([tail, read], (6,), "natural", message_scale,
-                                                   True).set_data(*data, *read_data)
+        self.slots_to_coefs = HomFusedSlotsToCoefs([tail, read], (6,), "natural", message_scale, LAYOUTS[1].phases,
+                                                   dense=True).set_data(*data, *read_data)
         self.boot2, self.boot3 = (_bootstrap(model, i, s1_levels, message_scale) for i in (2, 3))
         self.head = _head(model)
 
@@ -183,7 +183,6 @@ class _Graph(HomOp):
 
 class Pipeline(resnet20.Pipeline):
     RELUS = Relus.from_json(DATA / "cifar10_w3wrs.json")
-    BOOT_PRECISION = "nj8"
     # S1 of 64-value slices: six stages
     S1_LEVELS = (3, 3)
     WEIGHTS = DATA / "cifar10_w3wrs.pt"
@@ -195,7 +194,7 @@ class Pipeline(resnet20.Pipeline):
         return model
 
     def build_graph(self):
-        return _Graph(self._model, self.S1_LEVELS, self.BOOT_PRECISION)
+        return _Graph(self._model, self.S1_LEVELS)
 
     def build_params(self):
         # the fresh input's first levels drop EvalMod's 31-bit primes, so it is encrypted at their scale: each squaring
@@ -211,4 +210,4 @@ class Pipeline(resnet20.Pipeline):
         layout = LAYOUTS[0]
         wide = torch.nn.functional.pad(image, (1, 1))
         copies = torch.stack([wide[c, :, d:d + image.shape[-1]] for c in range(3) for d in range(3)])
-        return layout.pack(torch.nn.functional.pad(copies, (0, 0, 0, 0, 0, layout.channels - len(copies))))
+        return layout.pack(copies)
