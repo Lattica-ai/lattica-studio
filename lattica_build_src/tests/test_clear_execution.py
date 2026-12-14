@@ -142,10 +142,11 @@ def test_serialized_clear_execution_expands_to_ring_size():
 
 
 def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
-    """Expand feeds a MatMul whose data is one block of internal_n records."""
+    """Expand feeds a MatMul whose data is one block of internal_n records. Expand takes log2(8) = 3 levels and the
+    MatMul one, so the chain has 5 primes: the output keeps the last."""
     from lattica_build.operators.ml.h_mat_mul import HomMatMul
 
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 5,
                        pt_scale=2**30, num_special_primes=1, n_slots=8)
     db = torch.randn(1, params.internal_n, 8, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     matmul = HomMatMul(dims=tuple(db.shape), mul_axis=-1)
