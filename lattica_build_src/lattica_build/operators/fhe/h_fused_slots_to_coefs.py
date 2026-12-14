@@ -23,10 +23,12 @@ class HomFusedSlotsToCoefs(HomOp):
     {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(S) stages for the slices of S values the
     tails read, acts inside each slice and runs once for all the tails.
 
-    Input: the values of a map in NjLayout at p = `phases` phases, padded or dense, in the layout's slots_shape, in
-    input_order "natural" or "s1"; the values off the image positions are ignored. The map has the channels that the
-    values hold. data: per tail, in order, a conv's weight [out_channels, in_channels, kernel, kernel] and bias
-    [out_channels], or a scale's [channels]; a tail reads the map's first channels.
+    Input: the values of a map in NjLayout at p = `phases` phases, padded or dense, in input_order "natural" or "s1":
+    a dense map's n_slots values in one ciphertext, (n_slots,); a padded map's 2 n_slots values in one ciphertext,
+    (2 n_slots,), or in two when the ring has n_slots slots, (2, n_slots). The values off the image positions are
+    ignored. The map has the channels that the values hold. data: per tail, in order, a conv's weight
+    [out_channels, in_channels, kernel, kernel] and bias [out_channels], or a scale's [channels]; a tail reads the
+    map's first channels.
     Output: per tail, its map in the layout the tails read, at p / stride phases (a scale's: at p), coefficient-encoded
     as a value of n_out slots. A padded map has 2 n_out values: in the clear, x + i y with x the first n_out values
     and y the others (natural order), zero off the image positions (the ciphertext holds other values there, which
@@ -161,10 +163,12 @@ class HomFusedSlotsToCoefs(HomOp):
         return 1 if self.dense else 2
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
-        layout = NjLayout.of_size(math.prod(input.tensor_shape), self.phases, self.pad, self.dense)
-        if input.tensor_shape != layout.slots_shape:
-            raise ValueError(f"HomFusedSlotsToCoefs takes the values of its input map as {layout.slots_shape}; got "
+        size = math.prod(input.tensor_shape)
+        shapes = ((size,),) if self.dense else ((size,), (2, size // 2))
+        if input.tensor_shape not in shapes:
+            raise ValueError(f"HomFusedSlotsToCoefs takes the values of its input map as one of {shapes}; got "
                              f"{input.tensor_shape}")
+        layout = NjLayout.of_size(size, self.phases, self.pad, self.dense)
         return self._tails_output(input, layout, self._data(), internal_n)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
