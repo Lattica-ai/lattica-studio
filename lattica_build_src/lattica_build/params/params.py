@@ -51,7 +51,7 @@ class HomParams:
     # Bootstrapping: the BOOT_PRECISIONS profile, which sets the bootstrap's precision and chain.
     boot_precision: str = "full"
     # Fresh input ciphertexts also hold the bootstrap's StC primes, as SLIM's do: more levels before the first
-    # bootstrap, e.g. a ResNet stem without one.
+    # bootstrap, for layers that run without one.
     input_holds_stc_rows: bool = False
     # Bootstrapping: the StC section's primes. None: BootstrappingParams.for_slot_counts picks them.
     boot_stc_primes: int | None = None
