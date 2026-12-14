@@ -36,7 +36,7 @@ Main fields you will tune:
 | `num_init_rows` | Bootstrap-oriented starting-budget cap for the primary input: initialize fewer active rows up front when the input is expected to be bootstrapped later. The rows are counted from the bottom of the chain: a fresh ciphertext holds the last `num_init_rows` rows of `full_q_list_precision`, plus the bootstrap base (and the StC rows with `slim_boot` or `input_holds_stc_rows`), so the stages before the bootstrap consume the last rows. `0` keeps only the bootstrap base: nothing before the bootstrap can rescale (e.g. `HomMul(with_modswitch=False)`), and its output scale must be at most twice the bootstrap's message scale. `None` keeps all the pipeline rows. |
 | `real_boot` | Bootstrap real slots: one EvalMod over the real part (complex slots take two). Two or more real ciphertexts are bootstrapped in pairs, as the real and imaginary parts of one complex ciphertext. Default `True`. |
 | `slim_boot` | Bootstrap StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. Default `False`. |
-| `boot_precision` | The bootstrap's precision profile, a key of `BOOT_PRECISIONS`: it sets the bootstrap's precision, the slot counts it serves and its chain. Default `"full"`. |
+| `low_precision_boot` | Bootstrap with `LOW_PRECISION`'s profile rather than `FULL_PRECISION`'s: the profile sets the bootstrap's precision, the slot counts it serves and its chain. Default `False`. |
 | `input_holds_stc_rows` | A fresh ciphertext also holds the bootstrap's StC rows, so the stages before the first bootstrap have those levels too. Default `False`. |
 | `boot_stc_primes` | The number of primes in the bootstrap's StC section. Default `None`: one per DFT level, or, in a pipeline with `HomFusedBootstrap` ops, the primes that put a fused bootstrap's output on q0. A pipeline that uses levels between a fused bootstrap and the next one sets it. |
 
@@ -195,10 +195,10 @@ During pipeline serialization:
 - the active mod chain is built from your `HomParams` plus those derived sections.
 
 The bootstrap chain (its CtS and StC levels and CtS prime size) serves exactly the slot counts the pipeline
-bootstraps: each `Bootstrap` and `HomFusedBootstrap` op's input and a ring-switched input, traced through the graph.
-A bootstrap after an op that changes `n_slots` (e.g. `HomSumSlots`, `HomMuxConv`) gets its slot count's split from the
-`per_n_slots` of its `boot_precision` profile (`BOOT_PRECISIONS`), and an input that is never bootstrapped adds no
-levels.
+bootstraps: each `Bootstrap` and `HomFusedBootstrap` op's input and a ring-switched input, traced through the graph. A
+bootstrap after an op that changes `n_slots` (e.g. `HomSumSlots`, `HomMuxConv`) gets its slot count's split from the
+`per_n_slots` of its precision profile (`FULL_PRECISION` or `LOW_PRECISION`), and an input that is never bootstrapped
+adds no levels.
 
 For users, the key point is to size initial budget and scale assumptions to the graph you actually build.
 

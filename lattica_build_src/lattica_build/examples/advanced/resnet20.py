@@ -1,4 +1,4 @@
-"""ResNet-20 on CIFAR-10 at N = 2**15 with every ReLU inside a bootstrap, on the "nj" chain, with osmr/pytorchcv's
+"""ResNet-20 on CIFAR-10 at N = 2**15 with every ReLU inside a low-precision bootstrap, with osmr/pytorchcv's
 weights and per-channel deltas. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU
 in its SlotsToCoefs, so the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv
 and its ReLU run without a bootstrap, on the input's levels."""
@@ -24,13 +24,13 @@ from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_nj_conv import SUB, HomNjConv, NjLayout, bit_reverse_slices
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.shape.h_slice import HomSlice
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS
+from lattica_build.params.bootstrapping_params import LOW_PRECISION
 from lattica_build.params.params import HomParams
 
 N = 2 ** 15
 PT_SCALE = 2 ** 26
 # One word of two 26-bit primes. A bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and
-# the convolutions. They come from the chain's StC primes, this word and the 26-bit prime of the "nj" profile's base
+# the convolutions. They come from the chain's StC primes, this word and the 26-bit prime of LOW_PRECISION's base
 # word, so the chain gets 4 StC primes. The input has the same 7 levels: the first conv, its ReLU (4), S1 in one level
 # and the convolutions.
 Q_LIST_PRECISION = ((52, 26),)
@@ -56,7 +56,7 @@ DELTA_INITIAL = torch.tensor(RELU["delta"]["stem"], dtype=torch.float64)
 DELTAS = [[[torch.tensor(RELU["delta"][f"L{layer}B{block}r{r}"], dtype=torch.float64) for r in (1, 2)]
            for block in (1, 2, 3)] for layer in (1, 2, 3)]
 # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
-MESSAGE_SCALE = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - RELU["log_delta"])
+MESSAGE_SCALE = 2 ** (LOW_PRECISION.eval_mod_scale - RELU["log_delta"])
 
 # The official CIFAR-10 test batch, and the normalization the model was trained with.
 CIFAR_BATCH = Path(__file__).parent / "data" / "cifar10_test_batch"
@@ -198,8 +198,8 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self):
         return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024,
-                         num_special_primes=N_SPECIAL_PRIMES, real_boot=False, n_slots=N // 2, boot_precision="nj",
-                         input_holds_stc_rows=True)
+                         num_special_primes=N_SPECIAL_PRIMES, real_boot=False, n_slots=N // 2,
+                         low_precision_boot=True, input_holds_stc_rows=True)
 
     @staticmethod
     def load_cifar_sample(index=None):
