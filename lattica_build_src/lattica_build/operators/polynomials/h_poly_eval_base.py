@@ -37,6 +37,7 @@ class HomPolyEvalBase(HomOp):
     ) -> None:
         super().__init__()
         self.coefs = coefs
+        self._degree = torch.as_tensor(coefs).shape[-1] - 1
         self.left = left
         self.right = right
         self.tol = tol
@@ -53,13 +54,18 @@ class HomPolyEvalBase(HomOp):
         )
 
     def forward_clear(self, input):
+        coefs = torch.as_tensor(self.coefs, dtype=input.dtype, device=input.device)
+        # every polynomial over the whole input: the batch axes come first
+        return self._clenshaw(input, coefs.reshape(coefs.shape[:-1] + (1,) * input.ndim + coefs.shape[-1:]))
+
+    def _clenshaw(self, input, coefs):
+        """sum_k coefs[..., k] T_k(x), with x the input mapped from [left, right] to [-1, 1] and coefs[..., k]
+        broadcasting against it."""
         x = input * (2 / (self.right - self.left))
         x = x + (-(self.right + self.left) / (self.right - self.left))
-        coefs = torch.as_tensor(self.coefs, dtype=input.dtype, device=input.device)
         b_next = torch.zeros_like(x)
         b_curr = torch.zeros_like(x)
-        for coefficient in reversed(coefs.unbind(-1)):   # Clenshaw: highest degree first
-            coefficient = coefficient.reshape(coefs.shape[:-1] + (1,) * input.ndim)
+        for coefficient in reversed(coefs.unbind(-1)):   # highest degree first
             b_next, b_curr = b_curr, 2 * x * b_curr - b_next + coefficient
         return b_curr - x * b_next
 
@@ -80,9 +86,8 @@ class HomPolyEvalBase(HomOp):
                 op_scale_up=None,
             )
 
-        degree = self.coefs.shape[-1] - 1
         # the backend's depth-optimal tree, at every degree
-        num_levels = math.ceil(math.log2(degree + 1))
+        num_levels = math.ceil(math.log2(self._degree + 1))
         input = infer_modswitch_by_num_levels(
             hom_params,
             input,
