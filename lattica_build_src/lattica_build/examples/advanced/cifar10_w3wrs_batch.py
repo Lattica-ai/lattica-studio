@@ -63,8 +63,8 @@ def _bias_into_activation(conv, activation, layout):
 
 
 class _Graph(w3wrs._Graph):
-    def __init__(self, model, s1_levels, boot_precision, batch):
-        super().__init__(model, s1_levels, boot_precision)
+    def __init__(self, model, s1_levels, batch):
+        super().__init__(model, s1_levels)
         _bias_into_activation(self.stem_conv, self.stem_act, w3wrs.LAYOUTS[0])
         _bias_into_activation(self.conv1, self.act1, w3wrs.LAYOUTS[1])
         self.join_parts, self.split = HomCombineRealImag(), HomSplitRealImag()
@@ -92,7 +92,7 @@ class Pipeline(w3wrs.Pipeline):
     BATCH = 100
 
     def build_graph(self):
-        return _Graph(self._model, self.S1_LEVELS, self.BOOT_PRECISION, self.BATCH)
+        return _Graph(self._model, self.S1_LEVELS, self.BATCH)
 
     def _set_example_pt(self):
         self._imgs = [self.load_cifar_sample() for _ in range(self.BATCH)]
