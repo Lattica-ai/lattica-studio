@@ -70,7 +70,7 @@ These modules live under `lattica_build.examples.advanced`.
 | `linear` | A linear layer with explicit weight and bias data |
 | `branching` | Branch/rejoin topology with a comparison |
 | `sharpen` | Grouped convolution for image sharpening |
-| `mnist_fc` | Reshape, two FC layers, square, and client softmax |
+| `mnist_fc` | A batch of images: client normalization, crop and average; two FC layers with a square; client softmax |
 | `bootstrap` | Two bootstrapping operations |
 | `bitonic_sort` | Composite compare/exchange stages with bootstrapping |
 | `resnet20` | A full ResNet-20 pipeline using downloaded weights |
