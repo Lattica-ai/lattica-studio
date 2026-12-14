@@ -30,9 +30,10 @@ from lattica_build.params.params import HomParams
 
 N = 2 ** 15
 PT_SCALE = 2 ** 26
-# One word of two 26-bit primes. With the "nj" profile's 4 StC primes and the 26-bit prime of its base word, a
-# bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and the convolutions. The input has the
-# same 7: the first conv, its ReLU (4), S1 in one level and the convolutions.
+# One word of two 26-bit primes. A bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and
+# the convolutions. They come from the chain's StC primes, this word and the 26-bit prime of the "nj" profile's base
+# word, so the chain gets 4 StC primes. The input has the same 7 levels: the first conv, its ReLU (4), S1 in one level
+# and the convolutions.
 Q_LIST_PRECISION = ((52, 26),)
 # 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
 N_SPECIAL_PRIMES = 5
@@ -129,7 +130,7 @@ class _Stem(HomOp):
         super().__init__()
         layout = LAYOUTS[1]
         delta = relus.deltas["stem"]
-        self.conv = HomNjConv(layout.dense).set_data(
+        self.conv = HomNjConv(layout.phases, dense=layout.dense).set_data(
             *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
         terms = relus.stem.shape[1]
         values = torch.stack([layout.pack_channels(relus.stem[:, k]) for k in range(terms)], dim=-1)
@@ -137,7 +138,7 @@ class _Stem(HomOp):
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
         tails, data = _block_input_tails(relus, 1, 1, first_block, delta)
         self.slots_to_coefs = HomFusedSlotsToCoefs(tails, (7,), "natural", message_scale,
-                                                   layout.dense).set_data(*data)
+                                                   layout.phases, dense=layout.dense).set_data(*data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.slots_to_coefs(self.relu(self.conv(x)))
@@ -154,13 +155,16 @@ class _Block(HomOp):
         name1, name2 = (f"L{layer}B{block}r{r}" for r in (1, 2))
         dense = layer == 1 and LAYOUTS[1].dense
         conv2, data = _conv(model_block.conv2, model_block.bn2, relus.deltas[name2], relus.deltas[name1])
-        self.relu1 = HomFusedBootstrap([conv2], s1_levels, relus.s_max, relus.log_delta, message_scale,
-                                       dense).set_data(relus.blocks[name1], *data)
+        # the block's maps: 32 x 32 in layer 1, then half the side per layer
+        phases = LAYOUTS[1].phases >> (layer - 1)
+        self.relu1 = HomFusedBootstrap([conv2], s1_levels, relus.s_max, relus.log_delta, phases, message_scale,
+                                       dense=dense).set_data(relus.blocks[name1], *data)
         tails, data = next_tails
         # layer 2's convolutions read layer 1's last map in the padded layout
         padded_tails = dense and any(tail.get("stride") == 2 for tail in tails)
-        self.relu2 = HomFusedBootstrap(tails, s1_levels, relus.s_max, relus.log_delta,
-                                       message_scale if tails else None, dense, padded_tails).set_data(
+        self.relu2 = HomFusedBootstrap(tails, s1_levels, relus.s_max, relus.log_delta, phases,
+                                       message_scale if tails else None, dense=dense,
+                                       padded_tails=padded_tails).set_data(
             relus.blocks[name2], *data)
 
     def forward(self, x: HomValue) -> HomValue:
@@ -177,12 +181,12 @@ def _head(model, relus):
 
 
 class _ResnetGraph(HomOp):
-    """The model with these ReLUs, its bootstraps' S1 in s1_levels, on the chain of the boot_precision profile."""
+    """The model with these ReLUs, its bootstraps' S1 in s1_levels."""
 
-    def __init__(self, model, relus, s1_levels, boot_precision):
+    def __init__(self, model, relus, s1_levels):
         super().__init__()
         # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
-        message_scale = 2 ** (BOOT_PRECISIONS[boot_precision].eval_mod_scale - relus.log_delta)
+        message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
         stages = (model.layer1, model.layer2, model.layer3)
         blocks = [(layer, block, model_block) for layer, stage in enumerate(stages, 1)
                   for block, model_block in enumerate(stage, 1)]
@@ -212,7 +216,6 @@ def _normalization(pack_image) -> tuple[torch.Tensor, torch.Tensor]:
 class Pipeline(PipelineWrapper):
     RELUS = _least_squares_relus()
     S1_LEVELS = (4, 3)
-    BOOT_PRECISION = "nj"
     # chenyaofo's cifar10_resnet20 architecture with osmr/pytorchcv's resnet20_cifar10 weights (MIT), keys renamed
     WEIGHTS = DATA / "resnet20_cifar10_pytorchcv.pt"
 
@@ -224,7 +227,7 @@ class Pipeline(PipelineWrapper):
 
     def build_graph(self):
         """The homomorphic part of the pipeline: the network self._model on the packed, normalized image."""
-        return _ResnetGraph(self._model, self.RELUS, self.S1_LEVELS, self.BOOT_PRECISION)
+        return _ResnetGraph(self._model, self.RELUS, self.S1_LEVELS)
 
     def build_pipeline(self):
         self._model = self._load_model()
@@ -248,7 +251,7 @@ class Pipeline(PipelineWrapper):
     def build_params(self):
         return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024,
                          num_special_primes=N_SPECIAL_PRIMES, real_boot=False, n_slots=N // 2,
-                         boot_precision=self.BOOT_PRECISION, input_holds_stc_rows=True)
+                         boot_precision="nj", input_holds_stc_rows=True)
 
     @staticmethod
     def load_cifar_sample(index=None):

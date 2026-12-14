@@ -9,4 +9,3 @@ from lattica_build.examples.advanced.resnet20 import DATA, Relus
 class Pipeline(resnet20.Pipeline):
     RELUS = Relus.from_json(DATA / "resnet20_trained_relu.json")
     S1_LEVELS = (7,)
-    BOOT_PRECISION = "nj8"

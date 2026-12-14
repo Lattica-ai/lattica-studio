@@ -56,6 +56,8 @@ class HomParams:
     # Fresh input ciphertexts also hold this many of EvalMod's primes, the last ones it consumes, which the chain
     # consumes right before the StC rows: more levels for layers before the first bootstrap.
     input_eval_primes: int = 0
+    # Bootstrapping: the StC section's primes. None: BootstrappingParams.for_slot_counts picks them.
+    boot_stc_primes: int | None = None
 
     @property
     def internal_n(self) -> int:
@@ -125,6 +127,8 @@ class HomParams:
                                                and 0 <= self.num_init_rows <= len(self.full_q_list_precision))):
             raise ValueError(f"num_init_rows must be None or an int from 0 to the {len(self.full_q_list_precision)} "
                              f"pipeline rows; got {self.num_init_rows!r}.")
+        if not (self.boot_stc_primes is None or (isinstance(self.boot_stc_primes, int) and self.boot_stc_primes >= 1)):
+            raise ValueError(f"boot_stc_primes must be None or a positive int; got {self.boot_stc_primes!r}.")
         for name in ("real_boot", "slim_boot", "input_holds_stc_rows"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool; got {getattr(self, name)!r}.")
@@ -155,6 +159,7 @@ class HomParams:
             "input_eval_primes": self.input_eval_primes,
             "consumption_order": self.consumption_order,
             # the chain BootstrappingParams.for_slot_counts chose, so from_dict rebuilds it
+            "boot_stc_primes": self.boot_params.stc_primes if self.boot_params is not None else self.boot_stc_primes,
             "boot_dft_levels": self.boot_params.dft_levels if self.boot_params is not None else None,
             "boot_cts_scale": self.boot_params.cts_scale if self.boot_params is not None else None,
             "boot_lcr_first_cts": self.boot_params.lcr_first_cts if self.boot_params is not None else None,
@@ -182,7 +187,8 @@ class HomParams:
         if bootstrapping:
             params.boot_params = BootstrappingParams(
                 params.real_boot, params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
-                lcr_first_cts=boot_lcr_first_cts, precision=params.boot_precision)
+                lcr_first_cts=boot_lcr_first_cts, precision=params.boot_precision,
+                stc_primes=params.boot_stc_primes)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
         params.consumption_order = consumption_order
