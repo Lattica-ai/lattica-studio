@@ -22,9 +22,10 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
     returns the activation's values instead: (2 n_slots,) in S1 order, which needs 2 n_slots <= internal_n.
 
-    Input: a coefficient-encoded map in NjLayout(C, p, pad), (n_slots,) for its 2 n_slots values (in the clear,
-    x + i y as HomFusedSlotsToCoefs outputs it). data: the activation [C, degree + 1], one series per channel, lowest
-    degree first, then the tails' tensors as HomFusedSlotsToCoefs takes them. Output: as HomFusedSlotsToCoefs's.
+    Input: a coefficient-encoded map in NjLayout at `phases` phases, (n_slots,) for its 2 n_slots values (in the
+    clear, x + i y as HomFusedSlotsToCoefs outputs it). data: the activation [channels, degree + 1], one series per
+    channel, lowest degree first, for the map's first channels (the others get the zero series), then the tails'
+    tensors as HomFusedSlotsToCoefs takes them. Output: as HomFusedSlotsToCoefs's.
     Levels: after EvalMod the ciphertext holds the StC rows, the pipeline's and the base word; the activation's levels,
     then (with tails) one per S1 level and one for the tails come from those rows in order. With fewer levels than the
     chain has StC primes, the ciphertext holds only the last StC primes, as many as the levels. EvalMod ends at the
@@ -35,16 +36,17 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         s1_levels: S1's stage counts per level, as HomFusedSlotsToCoefs's.
         activation_bound: The bound on |s| that t = s / activation_bound keeps in [-1, 1].
         log_delta: The chain's log_delta for the input's slot count: the bootstrap's headroom q0 / |m| in bits.
+        phases: The input map's phases.
         target_output_scale: The tails' output scale: required with tails, None without.
         pad: The layouts' pad (NjLayout).
     """
 
     OP_TYPE = HomOpType.FusedBootstrap
 
-    def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int,
+    def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int, phases: int,
                  target_output_scale: int | None = None, pad: int = 1) -> None:
         # EvalMod leaves the values in S1 order
-        super().__init__(tails, s1_levels, "s1", target_output_scale, pad)
+        super().__init__(tails, s1_levels, "s1", target_output_scale, phases, pad)
         if bool(tails) != (target_output_scale is not None):
             raise ValueError("HomFusedBootstrap takes a target_output_scale with tails and none without")
         self.activation_bound = activation_bound
@@ -56,7 +58,10 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
                              f"{input.tensor_shape}")
         activation, *tails_data = self._data()
         size = 2 * input.tensor_shape[0]
-        layout = NjLayout.of_size(activation.shape[0], size, self.pad)
+        layout = NjLayout.of_size(size, self.phases, self.pad)
+        if activation.shape[0] > layout.channels:
+            raise ValueError(f"the activation has {activation.shape[0]} channels; the map holds {layout.channels} at "
+                             f"{layout.phases} phases")
         if self.tails:
             return self._tails_output(input, layout, tails_data, internal_n)
         if size > internal_n:
@@ -92,12 +97,13 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
 
     def forward_clear(self, input):
         activation, *tails_data = self._data()
-        channels, n_coefs = activation.shape
-        layout = NjLayout.of_size(channels, 2 * input.shape[-1], self.pad)
+        layout = NjLayout.of_size(2 * input.shape[-1], self.phases, self.pad)
+        # the map's channels beyond the activation's get the zero series
+        activation = torch.nn.functional.pad(activation, (0, 0, 0, layout.channels - activation.shape[0]))
         d = 2.0 ** self.log_delta
         s = d * torch.sin(2 * math.pi * torch.cat((input.real, input.imag)) / d) / (2 * math.pi)
-        polynomials = HomPolyEvalElementwise(dims=(channels, 1, 1, n_coefs)).set_data(activation)
+        polynomials = HomPolyEvalElementwise(dims=(layout.channels, 1, 1, activation.shape[1])).set_data(activation)
         x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
         if not self.tails:
             return bit_reverse_slices(layout.pack(x))
-        return self._apply_tails(x, tails_data)
+        return self._apply_tails(x, layout, tails_data)

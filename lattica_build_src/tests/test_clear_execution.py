@@ -707,22 +707,23 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
 
 
-@pytest.mark.parametrize("kernel, pad", [(3, 1), (5, 2)])
-def test_nj_conv_clear_convolves_the_first_part_into_both(kernel, pad):
+@pytest.mark.parametrize("kernel, pad, out_channels", [(3, 1, 4), (5, 2, 4), (3, 1, 3)])
+def test_nj_conv_clear_convolves_the_first_part_into_both(kernel, pad, out_channels):
     """HomNjConv on the first half of a map's values in NjLayout gives torch's conv2d of the channels it reads, as
-    both halves of the output map's values."""
+    both halves of the output map's values. With fewer output channels than the map holds, the others are zero."""
     from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
 
     generator = torch.Generator().manual_seed(0)
     layout = NjLayout(4, 2, pad)
     maps = torch.rand(4, 16, 16, generator=generator, dtype=torch.float64)
-    weight = torch.rand(4, 2, kernel, kernel, generator=generator, dtype=torch.float64) - 0.5
-    bias = torch.rand(4, generator=generator, dtype=torch.float64)
+    weight = torch.rand(out_channels, 2, kernel, kernel, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(out_channels, generator=generator, dtype=torch.float64)
     values = layout.pack(maps)[:1024]                # the first 2 channels
-    out = HomNjConv(pad).set_data(weight, bias)(values)
+    out = HomNjConv(2, pad).set_data(weight, bias)(values)
     assert out.shape == (2, 1024)
     expected = torch.nn.functional.conv2d(maps[None, :2], weight, bias, padding=kernel // 2)[0]
-    torch.testing.assert_close(layout.unpack(out.reshape(-1)), expected)
+    torch.testing.assert_close(layout.unpack(out.reshape(-1))[:out_channels], expected)
+    assert torch.all(out.reshape(-1) == layout.pack(expected))
 
 
 @pytest.mark.parametrize("input_order", ["natural", "s1"])
@@ -743,7 +744,7 @@ def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_or
     if input_order == "s1":
         values = bit_reverse_slices(values)
     tails = [{"kind": "conv", "stride": 1}, {"kind": "scale"}]
-    op = HomFusedSlotsToCoefs(tails, (7,), input_order, 2 ** 28, pad).set_data(weight, bias, scale)
+    op = HomFusedSlotsToCoefs(tails, (7,), input_order, 2 ** 28, phases, pad).set_data(weight, bias, scale)
     out = op(values.reshape(2, -1))
     assert out.shape == (2, layout.size // 2)
     expected = (torch.nn.functional.conv2d(maps[None], weight, bias, padding=kernel // 2)[0],
@@ -765,10 +766,31 @@ def test_fused_conv_tail_refuses_what_the_layout_cannot_hold(out_channels, kerne
     more than twice the input map's values."""
     from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
 
-    op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": stride}], (7,), "natural", 2 ** 28).set_data(
+    op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": stride}], (7,), "natural", 2 ** 28, 1).set_data(
         torch.zeros(out_channels, 2, kernel, kernel), torch.zeros(out_channels))
     with pytest.raises(ValueError, match=match):
         op.infer_output_shape(HomValue(tensor_shape=(2, 128)), internal_n=4096)
+
+
+def test_fused_slots_to_coefs_clear_takes_fewer_channels_than_the_map_holds():
+    """A map that holds 4 channels at 1 phase, with 3 in use: a conv tail from 3 channels to 3 and a scale tail of 3
+    give maps of 4 channels each, the fourth zero."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import NjLayout
+
+    generator = torch.Generator().manual_seed(0)
+    layout = NjLayout(4, 1)
+    maps = torch.rand(3, 8, 8, generator=generator, dtype=torch.float64)
+    weight = torch.rand(3, 3, 3, 3, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(3, generator=generator, dtype=torch.float64)
+    scale = torch.tensor([2., -3., 5.], dtype=torch.float64)
+    tails = [{"kind": "conv", "stride": 1}, {"kind": "scale"}]
+    op = HomFusedSlotsToCoefs(tails, (7,), "natural", 2 ** 28, 1).set_data(weight, bias, scale)
+    out = op(layout.pack(maps).reshape(2, -1))
+    assert out.shape == (2, layout.size // 2)
+    expected = (torch.nn.functional.conv2d(maps[None], weight, bias, padding=1)[0], maps * scale[:, None, None])
+    for tail_out, tail_expected in zip(out, expected):
+        assert torch.all(torch.cat((tail_out.real, tail_out.imag)) == layout.pack(tail_expected))
 
 
 def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
@@ -789,12 +811,15 @@ def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     weight = torch.rand(4, 2, 3, 3, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(4, generator=generator, dtype=torch.float64)
     tails = [{"kind": "conv", "stride": 2}]
-    out = HomFusedBootstrap(tails, (4, 3), bound, log_delta, 2 ** 28).set_data(activation, weight, bias)(
+    out = HomFusedBootstrap(tails, (4, 3), bound, log_delta, 2, 2 ** 28).set_data(activation, weight, bias)(
         coefficient_encoded)
     expected = torch.nn.functional.conv2d(activated[None], weight, bias, stride=2, padding=1)[0]
     torch.testing.assert_close(NjLayout(4, 1).unpack(torch.cat((out.real, out.imag))), expected)
-    out = HomFusedBootstrap([], (4, 3), bound, log_delta).set_data(activation)(coefficient_encoded)
+    out = HomFusedBootstrap([], (4, 3), bound, log_delta, 2).set_data(activation)(coefficient_encoded)
     torch.testing.assert_close(out, bit_reverse_slices(layout.pack(activated)))
+    # an activation for the first channel alone leaves the second zero
+    out = HomFusedBootstrap([], (4, 3), bound, log_delta, 2).set_data(activation[:1])(coefficient_encoded)
+    torch.testing.assert_close(out, bit_reverse_slices(layout.pack(activated[:1])))
     for tails, scale in (([], 2 ** 28), ([{"kind": "conv", "stride": 2}], None)):
         with pytest.raises(ValueError, match="target_output_scale with tails"):
-            HomFusedBootstrap(tails, (4, 3), bound, log_delta, scale)
+            HomFusedBootstrap(tails, (4, 3), bound, log_delta, 2, scale)

@@ -140,11 +140,11 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     _, cols = init_active_rows_cols(params)
     assert sum(map(sum, cols)) == 7 + 1
     q0 = HomValue(tensor_shape=(2 ** 14,), active_rows=rows["boot_base"], active_cols=[[0, 1]], pt_scale=2 ** 28)
-    boot = HomFusedBootstrap([{"kind": "scale"}], (4, 3), 1.0, 3, 2 ** 28).set_data(
+    boot = HomFusedBootstrap([{"kind": "scale"}], (4, 3), 1.0, 3, 4, 2 ** 28).set_data(
         torch.zeros(16, 15), torch.ones(16))
     out = boot.infer_output_level_and_scale(q0, hom_params=params)
     assert (out.active_rows, out.active_cols, out.pt_scale) == (rows["boot_base"], [[0, 1]], 2 ** 28)
-    out = HomFusedBootstrap([], (4, 3), 1.0, 3).set_data(torch.zeros(16, 8)).infer_output_level_and_scale(
+    out = HomFusedBootstrap([], (4, 3), 1.0, 3, 4).set_data(torch.zeros(16, 8)).infer_output_level_and_scale(
         q0, hom_params=params)
     assert (out.active_rows, out.pt_scale) == (rows["pipeline"] + rows["boot_base"],
                                                chain.factors_per_row[rows["boot_stc"][0]][1])
@@ -155,7 +155,7 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
 
 def test_fused_bootstrap_refuses_a_real_bootstrap():
     params = HomParams(n=2 ** 15, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, num_special_primes=5)
-    boot = HomFusedBootstrap([], (4, 3), 1.0, 3).set_data(torch.zeros(16, 8))
+    boot = HomFusedBootstrap([], (4, 3), 1.0, 3, 4).set_data(torch.zeros(16, 8))
     with pytest.raises(ValueError, match="real_boot=False and slim_boot=False"):
         boot.infer_output_level_and_scale(HomValue(tensor_shape=(2 ** 14,)), hom_params=params)
 

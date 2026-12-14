@@ -98,14 +98,16 @@ class _Stem(HomOp):
         super().__init__()
         layout = LAYOUTS[1]
         delta = DELTA_INITIAL
-        self.conv = HomNjConv().set_data(*_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
+        self.conv = HomNjConv(layout.phases).set_data(
+            *_conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1])
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
         coefs[:, ::2] = torch.tensor(RELU["stem"], dtype=torch.float64) / 2
         coefs[:, 1] += 0.5
         values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1).reshape(2, -1, 15)
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
         tails, data = _block_input_tails(1, 1, first_block, delta)
-        self.slots_to_coefs = HomFusedSlotsToCoefs(tails, (7,), "natural", MESSAGE_SCALE).set_data(*data)
+        self.slots_to_coefs = HomFusedSlotsToCoefs(tails, (7,), "natural", MESSAGE_SCALE,
+                                                   layout.phases).set_data(*data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.slots_to_coefs(self.relu(self.conv(x)))
@@ -120,10 +122,12 @@ class _Block(HomOp):
         super().__init__()
         delta1, delta2 = DELTAS[layer - 1][block - 1]
         conv2, data = _conv(model_block.conv2, model_block.bn2, delta2, delta1)
-        self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, RELU["s_max"], RELU["log_delta"],
+        # the block's maps: 32 x 32 in layer 1, then half the side per layer
+        phases = LAYOUTS[1].phases >> (layer - 1)
+        self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases,
                                        MESSAGE_SCALE).set_data(torch.tensor(RELU[f"L{layer}B{block}r1"]), *data)
         tails, data = next_tails
-        self.relu2 = HomFusedBootstrap(tails, S1_LEVELS, RELU["s_max"], RELU["log_delta"],
+        self.relu2 = HomFusedBootstrap(tails, S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases,
                                        MESSAGE_SCALE if tails else None).set_data(
             torch.tensor(RELU[f"L{layer}B{block}r2"]), *data)
 
