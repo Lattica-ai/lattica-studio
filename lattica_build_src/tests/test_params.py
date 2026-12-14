@@ -149,17 +149,21 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
     assert back.num_special_primes == 5
 
 
-def test_fresh_input_holds_the_last_eval_mod_rows_it_is_given():
-    """input_eval_rows = 2: a fresh input holds EvalMod's last two rows besides the StC rows and q0."""
+def test_fresh_input_holds_the_last_eval_mod_primes_it_is_given():
+    """input_eval_primes = 3: a fresh input holds EvalMod's last three primes besides the StC rows and q0: its last
+    row of two primes, and the second prime of the row before, whose first prime the chain drops first."""
     n = 2 ** 15
     params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
-                       real_boot=False, boot_precision="nj", input_holds_stc_rows=True, input_eval_rows=2)
+                       real_boot=False, boot_precision="nj", input_holds_stc_rows=True, input_eval_primes=3)
     params.boot_params = BootstrappingParams.for_slot_counts(False, False, {2 ** 14}, n=n, special_bits=5 * 61,
                                                              precision="nj")
     chain = params.mod_chain = ModulusChain(params)
     rows = chain.section_rows
     expected = sorted([*rows["pipeline"], *rows["boot_stc"], *rows["boot_eval"][-2:], *rows["boot_base"]])
-    assert chain.get_init_rows(params) == expected
+    active_rows, active_cols = init_active_rows_cols(params)
+    assert active_rows == expected
+    assert active_cols[expected.index(rows["boot_eval"][-2])][:2] == [0, 1]
+    assert sum(map(sum, active_cols)) == sum(len(chain.full_q_list[row]) for row in expected) - 1
 
 
 @pytest.mark.parametrize("t4, levels", [("one", 2), ("several", 3)])

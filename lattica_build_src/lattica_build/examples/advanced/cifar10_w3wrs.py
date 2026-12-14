@@ -5,11 +5,12 @@ activations. A 3 x 3 conv of 16 channels on the 32 x 32 image (the stem), then t
 
 The stem and layer 1 run on the fresh input's levels: the stem's conv and activation, then layer 1's conv (in the slot
 domain, zero padding) and activation, then one SlotsToCoefs with layer 2's conv and layer 3's second read as its
-tails. The fresh input holds two of EvalMod's words (four levels) besides the StC rows, for layer 1's conv and
-activation and S1's second level. Layers 2 and 3 each run after a bootstrap's EvalMod, as in resnet20, and layer
-3's conv runs in bootstrap 2's SlotsToCoefs; layer 3's second read is carried across bootstrap 2 and added to its
-output. The maps of the stem and layer 1 are in the dense layout; layers 2 and 3's maps, in the padded layout, fill the
-ring's slots twice."""
+tails. The fresh input holds three of EvalMod's primes (three levels) besides the StC rows, for layer 1's conv and
+activation, and this SlotsToCoefs runs S1 in one level. With an odd count of primes, layer 1's conv gets whole words:
+three limbs, where four primes would give it four limbs with one half used. Layers 2 and 3 each run after a
+bootstrap's EvalMod, as in resnet20, and layer 3's conv runs in bootstrap 2's SlotsToCoefs; layer 3's second read is
+carried across bootstrap 2 and added to its output. The maps of the stem and layer 1 are in the dense layout; layers 2
+and 3's maps, in the padded layout, fill the ring's slots twice."""
 import dataclasses
 import itertools
 import math
@@ -167,8 +168,8 @@ class _Graph(HomOp):
         tail, data = _tail(model.convs[2], model.norms[2], relus, "L2", delta)
         conv, norm = model.reads["3"]
         read, read_data = _tail(conv, norm, relus, "L3", delta)
-        # the stride-2 tails read layer 1's dense map in the padded layout
-        self.slots_to_coefs = HomFusedSlotsToCoefs([tail, read], s1_levels, "natural", message_scale, True,
+        # the stride-2 tails read layer 1's dense map in the padded layout; S1 in one level (see the module docstring)
+        self.slots_to_coefs = HomFusedSlotsToCoefs([tail, read], (7,), "natural", message_scale, True,
                                                    True).set_data(*data, *read_data)
         self.boot2, self.boot3 = (_bootstrap(model, i, s1_levels, message_scale) for i in (2, 3))
         self.join_parts = HomCombineRealImag()
@@ -197,7 +198,7 @@ class Pipeline(resnet20.Pipeline):
     def build_params(self):
         # the fresh input's first levels drop EvalMod's 31-bit primes, so it is encrypted at their scale: each squaring
         # in an activation then keeps the scale
-        return dataclasses.replace(super().build_params(), input_eval_rows=2, pt_scale=2 ** 31)
+        return dataclasses.replace(super().build_params(), input_eval_primes=3, pt_scale=2 ** 31)
 
     @staticmethod
     def pack_image(image):
