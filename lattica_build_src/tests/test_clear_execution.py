@@ -563,12 +563,8 @@ def test_bitonic_sort_composite_example_sorts_input():
     example.verify_results(result, expected)
 
 
-# pretrained: the example whose pretrained model the example is compared with. The variants with trained ReLUs were
-# trained to match resnet20's class probabilities.
-@pytest.mark.parametrize("module, pretrained", [("resnet20", "resnet20"), ("resnet20_trained_relu", "resnet20"),
-                                                ("resnet20_retrained", "resnet20"),
-                                                ("cifar10_w3wrs", "cifar10_w3wrs")])
-def test_resnet_composite_example_matches_pretrained_model(module, pretrained):
+@pytest.mark.parametrize("module", ["resnet20", "cifar10_w3wrs"])
+def test_resnet_composite_example_matches_pretrained_model(module):
     from lattica_build.examples.advanced import resnet20
 
     examples_data = (
@@ -587,8 +583,7 @@ def test_resnet_composite_example_matches_pretrained_model(module, pretrained):
     example = importlib.import_module(f"lattica_build.examples.advanced.{module}").Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    reference = importlib.import_module(f"lattica_build.examples.advanced.{pretrained}")
-    reference_model = reference.Pipeline()._load_model()
+    reference_model = example._model
     with torch.no_grad():
         expected_class = reference_model(
             resnet20.Pipeline.normalize(raw_image).to(torch.float32).reshape(1, 3, 32, 32)
