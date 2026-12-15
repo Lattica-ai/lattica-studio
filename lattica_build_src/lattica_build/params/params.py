@@ -163,6 +163,7 @@ class HomParams:
             "boot_dft_levels": self.boot_params.dft_levels if self.boot_params is not None else None,
             "boot_cts_scale": self.boot_params.cts_scale if self.boot_params is not None else None,
             "boot_lcr_first_cts": self.boot_params.lcr_first_cts if self.boot_params is not None else None,
+            "boot_slim_join": self.boot_params.slim_join if self.boot_params is not None else None,
         }
 
     @classmethod
@@ -174,6 +175,7 @@ class HomParams:
         boot_dft_levels = d.pop("boot_dft_levels", None)
         boot_cts_scale = d.pop("boot_cts_scale", None)
         boot_lcr_first_cts = d.pop("boot_lcr_first_cts", False)
+        boot_slim_join = d.pop("boot_slim_join", False)
         consumption_order = d.pop("consumption_order", None)
 
         if "g_base_bits" in d:
@@ -187,7 +189,7 @@ class HomParams:
         if bootstrapping:
             params.boot_params = BootstrappingParams(
                 params.real_boot, params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
-                lcr_first_cts=boot_lcr_first_cts, precision=params.boot_precision,
+                lcr_first_cts=boot_lcr_first_cts, precision=params.boot_precision, slim_join=boot_slim_join,
                 stc_primes=params.boot_stc_primes)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
