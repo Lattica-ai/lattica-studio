@@ -74,25 +74,7 @@ def fills_zero_padding(input: HomValue, output: HomValue, internal_n: int | None
     return has_zero_padding(output, internal_n) and input.n_slots is not None and input.n_slots < output.n_slots
 
 
-def repeat_period_over_ring(input: HomValue, dims: TensorShape, internal_n: int | None) -> HomValue:
-    """`input` as a constant of shape `dims` meets it. One period on the slot axis (n_slots values) that meets a
-    constant spanning the ring (internal_n values) is the internal_n slots of its ciphertext, which repeats the period
-    over the ring. Any other input is returned as it is."""
-    if internal_n is None or input.n_axis is None or input.n_slots is None:
-        return input
-    slot_axis = to_neg_axis(input.n_axis, input.tensor_shape)
-    constant_slots = dims[slot_axis] if len(dims) >= -slot_axis else 1
-    if not input.tensor_shape[slot_axis] == input.n_slots < internal_n == constant_slots:
-        return input
-    shape = list(input.tensor_shape)
-    shape[slot_axis] = internal_n
-    return input.make_copy(tensor_shape=tuple(shape), n_slots=internal_n)
-
-
-def infer_broadcast_output_shape(*inputs: Sequence[HomValue], dims: TensorShape | None = None,
-                                 internal_n: int | None = None) -> HomValue:
-    if dims is not None:
-        inputs = tuple(repeat_period_over_ring(input, dims, internal_n) for input in inputs)
+def infer_broadcast_output_shape(*inputs: Sequence[HomValue], dims: TensorShape | None = None) -> HomValue:
     shapes_to_broadcast = list(input.tensor_shape for input in inputs)
     if dims is not None:
         shapes_to_broadcast.append(dims)

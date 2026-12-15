@@ -119,7 +119,7 @@ class HomMatMul(HomOp):
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         """Infer output shape after broadcast and `mul_axis` elimination."""
-        after_mul = infer_broadcast_output_shape(input, dims=self.dims, internal_n=internal_n)
+        after_mul = infer_broadcast_output_shape(input, dims=self.dims)
 
         if input.n_axis is None:
             return infer_remove_axis_output_shape(after_mul, self.mul_axis)

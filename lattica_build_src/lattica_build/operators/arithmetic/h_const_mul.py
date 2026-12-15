@@ -38,7 +38,7 @@ class HomConstMul(HomOp):
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         """Infer output shape from broadcasting `input` with constant dims, and its period as packed."""
-        output = infer_broadcast_output_shape(input, dims=self.dims, internal_n=internal_n)
+        output = infer_broadcast_output_shape(input, dims=self.dims)
         return output.make_copy(n_slots=infer_constant_packing_n_slots(input, self.dims, internal_n))
 
     def infer_output_level_and_scale(

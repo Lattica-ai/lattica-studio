@@ -43,8 +43,7 @@ from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
-from lattica_build.operators.slots.ring_utils import SlotOp, from_ring, to_ring
-from lattica_build.params.shape_tracing import repeat_period_over_ring
+from lattica_build.operators.slots.ring_utils import SlotOp
 
 _BUILD_LEAVES = {cls.OP_TYPE: cls for cls in (
     HomAdd, HomAxisSum, HomConstAdd, HomConstMul, HomMul, Clamp, Softmax,
@@ -75,8 +74,7 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
 
     ``input_values`` are the traced values of ``inputs`` (serialized HomValues), by
     default the section root's. Each slot operator gets the traced value of its first input and
-    its ring size (``op.input_value``, ``op.internal_n``). An operator with a constant gets its input
-    as the constant meets it (``repeat_period_over_ring``). The result of every section, the root
+    its ring size (``op.input_value``, ``op.internal_n``). The result of every section, the root
     and each child, is checked against its traced shape.
     """
     if input_values is None:
@@ -91,17 +89,11 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
         op = cls(**kwargs)
         if graph.get('data_ref') is not None:
             op.data = resolve_data(path)
-        if input_values and isinstance(op, (SlotOp, HomConstAdd, HomConstMul, HomMatMul)):
+        if input_values and isinstance(op, SlotOp):
             traced = input_values[0]
-            input_value = HomValue(tensor_shape=tuple(traced['tensor_shape']), n_axis=traced.get('n_axis'),
-                                   n_slots=traced.get('n_slots'))
-            internal_n = graph.get('internal_n')
-            if isinstance(op, SlotOp):
-                op.input_value, op.internal_n = input_value, internal_n
-            else:
-                repeated = repeat_period_over_ring(input_value, op.dims, internal_n)
-                if repeated is not input_value:
-                    inputs = [from_ring(to_ring(inputs[0], input_value, internal_n), repeated)]
+            op.input_value = HomValue(tensor_shape=tuple(traced['tensor_shape']), n_axis=traced.get('n_axis'),
+                                      n_slots=traced.get('n_slots'))
+            op.internal_n = graph.get('internal_n')
         # Let the operator know the ring size.
         with clear_options(internal_n=graph.get('internal_n')):
             return _check_shape(op.forward_clear(*inputs), graph.get('output'), path)
