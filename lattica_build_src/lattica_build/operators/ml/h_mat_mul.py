@@ -4,16 +4,16 @@ from typing import Sequence
 
 import torch
 
-from lattica_build.base_classes.hom_op import HomOp
+from lattica_build.base_classes.hom_op import LayoutAwareOp
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
 from lattica_build.operators.ml.h_mux_conv import next_pow2
 from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
 
 from lattica_build.params.shape_tracing import infer_broadcast_output_shape, infer_remove_axis_output_shape, \
-    infer_constant_packing_n_slots, to_pos_axis, to_neg_axis
+    infer_constant_packing_n_slots, repeat_period_over_ring, to_pos_axis, to_neg_axis
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
-class HomMatMul(HomOp):
+class HomMatMul(LayoutAwareOp):
     """Base homomorphic matmul-like operator over one multiplication axis.
 
     The op broadcasts input shape against `dims`, removes `mul_axis`, and
@@ -119,7 +119,7 @@ class HomMatMul(HomOp):
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         """Infer output shape after broadcast and `mul_axis` elimination."""
-        after_mul = infer_broadcast_output_shape(input, dims=self.dims)
+        after_mul = infer_broadcast_output_shape(input, dims=self.dims, internal_n=internal_n)
 
         if input.n_axis is None:
             return infer_remove_axis_output_shape(after_mul, self.mul_axis)
@@ -161,5 +161,5 @@ class HomMatMul(HomOp):
 
     def forward_clear(self, input):
         data = self._require_clear_data()
-        product = input * data
+        product = repeat_period_over_ring(input, self.input_value, self.dims, self.internal_n) * data
         return product.sum(dim=self.mul_axis)

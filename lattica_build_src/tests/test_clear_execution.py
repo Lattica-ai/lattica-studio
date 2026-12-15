@@ -155,6 +155,40 @@ def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
     torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), db @ x)
 
 
+@pytest.mark.parametrize('kind', ['const_mul', 'const_add', 'matmul'])
+def test_a_period_broadcasts_over_the_ring_against_a_ring_constant(kind):
+    """One period (n_slots values) meets a constant spanning the ring: the result spans the ring, and the clear run
+    repeats the period over the ring, as the ciphertext holds it."""
+    from lattica_build.operators.ml.h_mat_mul import HomMatMul
+
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, num_special_primes=1, n_slots=8)
+    n = params.internal_n
+    generator = torch.Generator().manual_seed(0)
+    if kind == 'matmul':
+        data = torch.randn(2, n, dtype=torch.float64, generator=generator)
+        op, input_shape = HomMatMul(dims=(2, n), mul_axis=0).set_data(data), (2, 8)
+        expected = lambda x: (x.repeat(1, n // 8) * data).sum(0)
+    else:
+        data = torch.randn(n, dtype=torch.float64, generator=generator)
+        op, input_shape = (HomConstMul if kind == 'const_mul' else HomConstAdd)(dims=(n,)).set_data(data), (8,)
+        expected = lambda x: x.repeat(n // 8) * data if kind == 'const_mul' else x.repeat(n // 8) + data
+    pipeline = HomomorphicPipeline(hom=op, input_shape=input_shape, n_axis=len(input_shape) - 1)
+    output = json.loads(pipeline.serialize(params)[0])['pipeline_sections']['hom']['output']
+    assert (output['tensor_shape'], output['n_slots']) == ([n], n)
+    x = torch.randn(input_shape, dtype=torch.float64, generator=generator)
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), expected(x))
+
+
+def test_a_period_does_not_broadcast_against_a_constant_shorter_than_the_ring():
+    """A constant longer than the period but shorter than the ring has no ciphertext layout to broadcast to."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, num_special_primes=1, n_slots=8)
+    pipeline = HomomorphicPipeline(hom=HomConstMul(dims=(16,)).set_data(torch.ones(16)), input_shape=(8,))
+    with pytest.raises(RuntimeError, match='broadcast'):
+        pipeline.serialize(params)
+
+
 def test_running_sum_clear_takes_a_padded_slot_axis():
     """3 values in a period of 4: the running sum of the 3 values."""
     x = torch.tensor([2., 3., 5.])

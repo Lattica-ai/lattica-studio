@@ -15,7 +15,7 @@ from typing import Any
 
 import torch
 
-from lattica_build.base_classes.hom_op import HomOp, clear_options
+from lattica_build.base_classes.hom_op import HomOp, LayoutAwareOp, clear_options
 from lattica_build.base_classes.hom_pipeline import PipeSec
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_add import HomAdd
@@ -43,7 +43,6 @@ from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
-from lattica_build.operators.slots.ring_utils import SlotOp
 
 _BUILD_LEAVES = {cls.OP_TYPE: cls for cls in (
     HomAdd, HomAxisSum, HomConstAdd, HomConstMul, HomMul, Clamp, Softmax,
@@ -73,7 +72,7 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
     are independent, and intermediates are released after their final use.
 
     ``input_values`` are the traced values of ``inputs`` (serialized HomValues), by
-    default the section root's. Each slot operator gets the traced value of its first input and
+    default the section root's. Each layout-aware operator (LayoutAwareOp) gets the traced value of its first input and
     its ring size (``op.input_value``, ``op.internal_n``). The result of every section, the root
     and each child, is checked against its traced shape.
     """
@@ -89,7 +88,7 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
         op = cls(**kwargs)
         if graph.get('data_ref') is not None:
             op.data = resolve_data(path)
-        if input_values and isinstance(op, SlotOp):
+        if input_values and isinstance(op, LayoutAwareOp):
             traced = input_values[0]
             op.input_value = HomValue(tensor_shape=tuple(traced['tensor_shape']), n_axis=traced.get('n_axis'),
                                       n_slots=traced.get('n_slots'))

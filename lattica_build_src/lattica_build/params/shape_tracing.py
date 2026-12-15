@@ -74,9 +74,39 @@ def fills_zero_padding(input: HomValue, output: HomValue, internal_n: int | None
     return has_zero_padding(output, internal_n) and input.n_slots is not None and input.n_slots < output.n_slots
 
 
-def infer_broadcast_output_shape(*inputs: Sequence[HomValue], dims: TensorShape | None = None) -> HomValue:
+def broadcasts_period_over_ring(input: HomValue, dims: TensorShape | None, internal_n: int | None) -> bool:
+    """Whether `input`, one period on its slot axis (n_slots values, n_slots < internal_n), meets a constant of shape
+    `dims` that spans the ring on that axis (internal_n values). The ciphertext repeats its period over the ring, so
+    the slot axis broadcasts as its internal_n slots."""
+    if dims is None or internal_n is None or input.n_axis is None or input.n_slots is None:
+        return False
+    slot_axis = to_neg_axis(input.n_axis, input.tensor_shape)
+    if len(dims) < -slot_axis:
+        return False
+    return input.tensor_shape[slot_axis] == input.n_slots < internal_n == dims[slot_axis]
+
+
+def repeat_period_over_ring(x: torch.Tensor, input: HomValue | None, dims: TensorShape,
+                            internal_n: int | None) -> torch.Tensor:
+    """The clear value `x` of `input` as a constant of shape `dims` meets it: with its period repeated over the ring
+    when `broadcasts_period_over_ring`, as the ciphertext holds it, and as it is otherwise."""
+    if input is None or not broadcasts_period_over_ring(input, dims, internal_n):
+        return x
+    repeats = [1] * x.dim()
+    repeats[to_pos_axis(input.n_axis, input.tensor_shape)] = internal_n // input.n_slots
+    return x.repeat(*repeats)
+
+
+def infer_broadcast_output_shape(*inputs: Sequence[HomValue], dims: TensorShape | None = None,
+                                 internal_n: int | None = None) -> HomValue:
+    """The broadcast shape of the inputs and a constant of shape `dims`. One period of a slot axis broadcasts over the
+    ring against a constant spanning the ring (see broadcasts_period_over_ring); the caller sets the result's period."""
     shapes_to_broadcast = list(input.tensor_shape for input in inputs)
     if dims is not None:
+        if len(inputs) == 1 and broadcasts_period_over_ring(inputs[0], dims, internal_n):
+            shape = list(inputs[0].tensor_shape)
+            shape[to_pos_axis(inputs[0].n_axis, inputs[0].tensor_shape)] = internal_n
+            shapes_to_broadcast[0] = tuple(shape)
         shapes_to_broadcast.append(dims)
     output_shape = torch.broadcast_shapes(*shapes_to_broadcast)
     n_slots = inputs[0].n_slots

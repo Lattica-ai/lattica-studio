@@ -1,13 +1,13 @@
 """See `operators/arithmetic/README.md` for usage details."""
 
-from lattica_build.base_classes.hom_op import HomOp
+from lattica_build.base_classes.hom_op import LayoutAwareOp
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
 from lattica_build.params.shape_tracing import (
-    fills_zero_padding, infer_broadcast_output_shape, infer_constant_packing_n_slots,
+    fills_zero_padding, infer_broadcast_output_shape, infer_constant_packing_n_slots, repeat_period_over_ring,
 )
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
-class HomConstAdd(HomOp):
+class HomConstAdd(LayoutAwareOp):
     """Add a plaintext constant tensor (with broadcasting) to a `HomValue`.
 
     This is a base operator (`OP_TYPE = HomOpType.ConstAdd`).
@@ -27,7 +27,7 @@ class HomConstAdd(HomOp):
 
         Raises when the output has a larger n_slots than `input` and is zero-padded: the repeats of `input` would fill
         the padding, which must stay zero."""
-        output = infer_broadcast_output_shape(input, dims=self.dims)
+        output = infer_broadcast_output_shape(input, dims=self.dims, internal_n=internal_n)
         output = output.make_copy(n_slots=infer_constant_packing_n_slots(input, self.dims, internal_n))
         if fills_zero_padding(input, output, internal_n):
             length = output.tensor_shape[output.n_axis]
@@ -37,4 +37,5 @@ class HomConstAdd(HomOp):
         return output
 
     def forward_clear(self, input):
+        input = repeat_period_over_ring(input, self.input_value, self.dims, self.internal_n)
         return input + self._clear_constant(input)
