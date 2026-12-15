@@ -75,6 +75,8 @@ class EncryptedQueryExecutor:
         serialized_plaintext = serialize_tensor(
             plaintext, in_process=_USE_IN_PROCESS_TENSOR_TRANSPORT
         )
+        if plaintext.is_complex() and not model.input_is_complex:
+            raise ValueError(f"Expected a real query tensor before preprocessing. Received {plaintext.dtype}.")
         input_context, input_secret_key = self._select_input_key(context, secret_keys)
         timings["serialization"] += time.perf_counter() - started
 
@@ -116,7 +118,6 @@ class EncryptedQueryExecutor:
             ),
             secret_keys.secret_key.coefs_basis,
             encrypted_result,
-            model.as_complex,
         )
         timings["decryption"] = time.perf_counter() - started
 

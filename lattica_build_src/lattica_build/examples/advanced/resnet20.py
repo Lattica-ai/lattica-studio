@@ -221,7 +221,7 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self):
         return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024,
-                         num_special_primes=N_SPECIAL_PRIMES, real_boot=False, n_slots=N // 2,
+                         num_special_primes=N_SPECIAL_PRIMES, n_slots=N // 2,
                          low_precision_boot=True, input_holds_stc_rows=True)
 
     @staticmethod

@@ -125,6 +125,9 @@ class HomFusedSlotsToCoefs(HomOp):
             outputs.append(torch.complex(*output.pack(y).reshape(2, -1)))
         return outputs[0] if len(outputs) == 1 else torch.stack(outputs)
 
+    def infer_output_is_complex(self, input: HomValue) -> bool:
+        return True
+
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         size = math.prod(input.tensor_shape)
         if input.tensor_shape != ((2, internal_n) if size == 2 * internal_n else (size,)):
