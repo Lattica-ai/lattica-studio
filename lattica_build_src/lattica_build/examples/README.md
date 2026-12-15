@@ -79,6 +79,9 @@ These modules live under `lattica_build.examples.advanced`.
 `resnet20` downloads its model's architecture and weights into `torch.hub`'s
 cache when its pipeline is built. All basic examples are self-contained.
 
+`mnist_fc.load_test_set` downloads the MNIST test set into `torch.hub`'s cache
+the first time it is called.
+
 ## Use the Python API
 
 ```python

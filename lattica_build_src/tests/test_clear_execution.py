@@ -486,7 +486,7 @@ def test_clear_execution_does_not_trace():
 
 
 def test_mnist_composite_example_predicts_known_digits():
-    """The example's clear model on the packaged test set."""
+    """The example's clear model on the MNIST test set."""
     from lattica_build.examples.advanced import mnist_fc
 
     images, labels = mnist_fc.load_test_set()
