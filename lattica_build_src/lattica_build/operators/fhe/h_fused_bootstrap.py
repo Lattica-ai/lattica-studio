@@ -16,7 +16,7 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 @on_batch_axes
 class HomFusedBootstrap(HomFusedSlotsToCoefs):
     """A bootstrap of a coefficient-encoded map, with an activation and the next linear layers inside: complex for a
-    padded map, of the real parts for a dense one. It needs real_boot=False and slim_boot=False.
+    padded map, of the real parts for a dense one. It needs slim_boot=False.
 
     ModRaise, CoefsToSlots and EvalMod put the map's values in slots. EvalMod returns s = D sin(2 pi m / D) / (2 pi) for
     a value m, D = 2**log_delta, and the activation evaluates a Chebyshev series per channel on
@@ -61,6 +61,10 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     def own_axes(self):
         return 1
 
+    def infer_output_is_complex(self, input: HomValue) -> bool:
+        # the tails' maps are coefficient-encoded (HomFusedSlotsToCoefs); without tails the activation's values are real
+        return bool(self.tails)
+
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         if len(input.tensor_shape) != 1:
             raise ValueError(f"HomFusedBootstrap takes its input map coefficient-encoded, as (n_slots,); got "
@@ -85,8 +89,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         return activation_levels + (len(self.s1_levels) + 1 if self.tails else 0)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
-        if hom_params.real_boot or hom_params.slim_boot:
-            raise ValueError("HomFusedBootstrap needs real_boot=False and slim_boot=False")
+        if hom_params.slim_boot:
+            raise ValueError("HomFusedBootstrap needs slim_boot=False")
         mod_chain = hom_params.mod_chain
         activation = self._data()[0]
         tail_levels = len(self.s1_levels) + 1 if self.tails else 0

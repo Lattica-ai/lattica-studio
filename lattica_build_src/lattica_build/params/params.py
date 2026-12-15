@@ -44,8 +44,7 @@ class HomParams:
     # With a bootstrap: fresh ciphertexts hold this many pipeline rows, counted from the bottom of the chain (the
     # last pipeline rows), plus the bootstrap base. None: all the pipeline rows.
     num_init_rows: int | None = None
-    # Bootstrapping: real slots (one EvalMod) or complex; StC first (slim) or last.
-    real_boot: bool = True
+    # Bootstrapping: StC first (slim) or last. Slot types come from the pipeline trace.
     slim_boot: bool = False
     n_slots: int | None = None
     # Bootstrapping: the BOOT_PRECISIONS profile, which sets the bootstrap's precision and chain.
@@ -129,7 +128,7 @@ class HomParams:
                              f"pipeline rows; got {self.num_init_rows!r}.")
         if not (self.boot_stc_primes is None or (isinstance(self.boot_stc_primes, int) and self.boot_stc_primes >= 1)):
             raise ValueError(f"boot_stc_primes must be None or a positive int; got {self.boot_stc_primes!r}.")
-        for name in ("real_boot", "slim_boot", "input_holds_stc_rows"):
+        for name in ("slim_boot", "input_holds_stc_rows"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool; got {getattr(self, name)!r}.")
         if self.boot_precision not in BOOT_PRECISIONS:
@@ -151,7 +150,6 @@ class HomParams:
             "pt_scale": self.pt_scale,
             "bootstrapping": self.bootstrapping,
             "num_init_rows": self.num_init_rows,
-            "real_boot": self.real_boot,
             "slim_boot": self.slim_boot,
             "n_slots": self.n_slots,
             "boot_precision": self.boot_precision,
@@ -188,7 +186,7 @@ class HomParams:
         params = cls(**d)
         if bootstrapping:
             params.boot_params = BootstrappingParams(
-                params.real_boot, params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
+                params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
                 lcr_first_cts=boot_lcr_first_cts, precision=params.boot_precision, slim_join=boot_slim_join,
                 stc_primes=params.boot_stc_primes)
         if ring_switch_params is not None:

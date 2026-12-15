@@ -173,6 +173,11 @@ class HomFusedSlotsToCoefs(HomOp):
         layout = NjLayout.of_size(size, self.phases, self.pad, self.dense)
         return self._tails_output(input, layout, self._data(), internal_n)
 
+    def infer_output_is_complex(self, input: HomValue) -> bool:
+        # a coefficient-encoded map uses the imaginary parts: they hold a padded map's y, or for a dense map what the
+        # convolution moved out of its slices
+        return True
+
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         output = infer_modswitch_by_num_levels(hom_params, input, num_levels=len(self.s1_levels) + 1, rows_budget=None)
         return output.make_copy(pt_scale=self.target_output_scale)

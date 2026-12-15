@@ -148,9 +148,10 @@ class BootstrappingParams:
         return tuple((scale,) for _ in range(levels))
 
     @classmethod
-    def for_slot_counts(cls, real_boot: bool, slim_boot: bool, slot_counts, n: int,
+    def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int,
                         special_bits: int = 0, precision: str = "full", fused_levels: int = 0,
-                        pipeline_primes: int = 0, stc_primes: int | None = None) -> "BootstrappingParams":
+                        pipeline_primes: int = 0, stc_primes: int | None = None,
+                        complex_slots: bool = False) -> "BootstrappingParams":
         """The chain for bootstraps of these slot counts (each needs an entry in the precision's per_n_slots): as
         many CtS and StC levels as the deepest split, and CtS primes as wide as the widest need.
         A bootstrap with a shallower split skips the levels it does not use.
@@ -178,17 +179,17 @@ class BootstrappingParams:
         - every slot count's first CtS level has at most LCR_MAX_TERMS terms: 2**s diagonals for a first CtS factor of
           s stages, times the n / (2 n_slots) rotations of the SubSum trace, where n is the ring dimension.
 
-        A SLIM chain for complex slots gets the join word (slim_join) when every slot count is below n / 2, a proper
-        subring: there EvalMod runs once, on the real and imaginary parts side by side."""
+        A SLIM chain gets the join word (slim_join) when a bootstrap takes complex slots (complex_slots) and every slot
+        count is below n / 2, a proper subring: there EvalMod runs once, on the real and imaginary parts side by side."""
         slot_counts = list(slot_counts)
         entries = [cls._n_slots_entry(n_slots, precision) for n_slots in slot_counts]
         dft_levels = max(len(entry.dft_split) for entry in entries)
         cts_scale = max(entry.cts_scale for entry in entries)
-        slim_join = slim_boot and not real_boot and all(2 * n_slots < n for n_slots in slot_counts)
+        slim_join = slim_boot and complex_slots and all(2 * n_slots < n for n_slots in slot_counts)
         if stc_primes is None and fused_levels:
             hosted = BOOT_PRECISIONS[precision].base_host_bits is not None
             stc_primes = max(1, fused_levels - pipeline_primes - hosted)
-        params = cls(real_boot, slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, precision=precision,
+        params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, precision=precision,
                      slim_join=slim_join, stc_primes=stc_primes)
         if special_bits <= params.lcr_min_special_bits or dft_levels == 1:
             return params
@@ -197,7 +198,7 @@ class BootstrappingParams:
             trace_rotations = n // (2 * n_slots)
             if len(split) < dft_levels or 2 ** split[-1] * trace_rotations > LCR_MAX_TERMS:
                 return params
-        return cls(real_boot, slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
+        return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
                    precision=precision, slim_join=slim_join, stc_primes=stc_primes)
 
     @staticmethod
@@ -256,7 +257,7 @@ class BootstrappingParams:
             return None
         return self._n_slots_entry(n_slots, self.precision).exit_scale
 
-    def __init__(self, real_boot: bool, slim_boot: bool, dft_levels: int, cts_scale: int,
+    def __init__(self, slim_boot: bool, dft_levels: int, cts_scale: int,
                  lcr_first_cts: bool = False, precision: str = "full",
                  slim_join: bool = False, stc_primes: int | None = None) -> None:
         """real_boot: the slots hold real values, so one EvalMod over the real part does
@@ -277,7 +278,6 @@ class BootstrappingParams:
                     f"the bootstrap chain needs {name}, an int >= 1; got {value!r}. A pipeline's serialize sets it "
                     f"(HomParams.to_dict records it); for params built directly, for_slot_counts with the slot counts "
                     f"they bootstrap gives it.")
-        self.real_boot = real_boot
         self.slim_boot = slim_boot
         self.precision = precision
         profile = BOOT_PRECISIONS[precision]
