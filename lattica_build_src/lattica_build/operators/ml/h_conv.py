@@ -93,8 +93,10 @@ class HomSlotConv(HomConvBase):
     """A convolution in the slot domain between two maps, each held in a ciphertext's slots by a layout (MuxLayout,
     NjLayout): one matrix multiply, in one level. A subclass gives the layouts and the output's shape.
 
-    kernel_shape: (C_out, C_in, kh, kw). image_hw: (H, W) of the input. bias: a per-channel bias after the weight,
-    added at every position of its channel.
+    kernel_shape: (C_out, C_in / groups, kh, kw), the shape of torch's Conv2d weight. image_hw: (H, W) of the input.
+    bias: a per-channel bias after the weight, added at every position of its channel. groups: as torch's Conv2d,
+    output channel c reads only the input channels of group c // (C_out / groups); the op plans only the rotations
+    between those channels.
     """
 
     def __init__(self, kernel_shape, image_hw,
@@ -102,12 +104,22 @@ class HomSlotConv(HomConvBase):
                  padding: int | Tuple[int, int] = (0, 0),
                  dilation: int | Tuple[int, int] = (1, 1),
                  with_modswitch: bool = True,
-                 bias: bool = False) -> None:
+                 bias: bool = False,
+                 groups: int = 1) -> None:
         super().__init__()
         self.kernel_shape = tuple(kernel_shape)
         self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
         self.with_modswitch = with_modswitch
         self.bias = bias
+        if not isinstance(groups, int) or groups < 1 or self.kernel_shape[0] % groups:
+            raise ValueError(f"groups must be a positive int that divides C_out = {self.kernel_shape[0]}; got "
+                             f"{groups!r}")
+        self.groups = groups
+
+    @property
+    def in_channels(self) -> int:
+        """The input map's channels: kernel_shape holds those of one group."""
+        return self.kernel_shape[1] * self.groups
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         return infer_optional_modswitch(hom_params, input, with_modswitch=self.with_modswitch,
