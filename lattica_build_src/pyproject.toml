@@ -35,6 +35,5 @@ lattica_build = [
     "examples/advanced/data/t10k-labels-idx1-ubyte",
     "examples/advanced/data/mnist_test_batch.pt",
     "examples/advanced/data/rnn/*.pt",
-    "examples/advanced/data/resnet20_cifar10_pytorchcv.pt",
     "examples/advanced/data/resnet20_relu_per_channel_deg12_folded.json",
 ]
