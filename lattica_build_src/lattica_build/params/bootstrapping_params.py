@@ -254,10 +254,7 @@ class BootstrappingParams:
 
     def __init__(self, slim_boot: bool, dft_levels: int, cts_scale: int,
                  lcr_first_cts: bool = False, low_precision: bool = False, stc_primes: int | None = None) -> None:
-        """real_boot: the slots hold real values, so one EvalMod over the real part does
-        (complex slots take two, on the real and imaginary parts); two or more real ciphertexts
-        go through in pairs, as the two parts of one complex ciphertext. slim_boot: StC first,
-        at the bottom of the chain, then ModRaise, CtS and EvalMod. dft_levels, cts_scale:
+        """slim_boot: StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. dft_levels, cts_scale:
         the CtS and StC level count and the CtS prime size; for_slot_counts picks them.
         lcr_first_cts: the first CtS level is level-conserving, so it consumes no prime and the chain has one CtS
         prime fewer; for_slot_counts picks it. low_precision: True picks the LOW_PRECISION profile, False
