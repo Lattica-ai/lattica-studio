@@ -1,7 +1,9 @@
 """ResNet-20 on CIFAR-10 at N = 2**15 with every ReLU inside a bootstrap, on the "nj" chain, with osmr/pytorchcv's
 weights and per-channel deltas. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU
 in its SlotsToCoefs, so the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv
-and its ReLU run without a bootstrap, on the input's levels."""
+and its ReLU run without a bootstrap, on the input's levels. The client sends the image as three shifted copies per
+color channel (see x_copies), so the first conv reads along one axis only, which takes fewer rotations."""
+import itertools
 import json
 import pickle
 import random
@@ -71,6 +73,23 @@ CIFAR10_CLASSES = ('airplane', 'automobile', 'bird', 'cat', 'deer',
 N_CLASSES = len(CIFAR10_CLASSES)
 
 
+def x_copies(image):
+    """An RGB (3, H, W) image as nine copies [9, H, W]: copy 3 c + d is channel c shifted by d - 1 pixels along x,
+    with zeros shifted in, so its pixel (y, x) is the image's (y, x + d - 1). A 3 x 3 conv of the image is then a
+    3 x 1 conv of the copies (see on_copies), which reads along y only."""
+    wide = torch.nn.functional.pad(image, (1, 1))
+    return torch.stack([wide[c, :, d:d + image.shape[-1]] for c in range(3) for d in range(3)])
+
+
+def on_copies(weight):
+    """A 3 x 3 conv's weight [out, 3, 3, 3] as the 3 x 1 kernel [out, 9, 3, 1] on x_copies: tap (dy, dx) of channel c
+    is tap dy of copy 3 c + dx."""
+    kernel = weight.new_zeros(weight.shape[0], 9, 3, 1)
+    for c, d in itertools.product(range(3), range(3)):
+        kernel[:, 3 * c + d, :, 0] = weight[:, c, :, d]
+    return kernel
+
+
 def _conv(conv, bn, delta_out, delta_in):
     """A conv as a tail, and its weight and bias with its batch norm folded in, from delta_in times its input map to
     delta_out times its output, one delta per channel: the units the ReLUs work in."""
@@ -102,8 +121,9 @@ class _Stem(HomOp):
         layout = LAYOUTS[1]
         delta = DELTA_INITIAL
         weight, bias = _conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1]
-        self.conv = HomNjConv(weight.shape, (layout.height, layout.width), padding=1, bias=True,
-                              dense=layout.dense).set_data(weight, bias)
+        kernel = on_copies(weight)
+        self.conv = HomNjConv(kernel.shape, (layout.height, layout.width), padding=(1, 0), bias=True,
+                              dense=layout.dense).set_data(kernel, bias)
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
         coefs[:, ::2] = torch.tensor(RELU["stem"], dtype=torch.float64) / 2
         coefs[:, 1] += 0.5
@@ -230,10 +250,9 @@ class Pipeline(PipelineWrapper):
 
     @staticmethod
     def pack_image(image):
-        """An RGB (3, 32, 32) image as the slot vector the client encrypts: its transpose's values in LAYOUTS[1]
-        (channels zero-padded), in natural order."""
-        layout = LAYOUTS[1]
-        return layout.pack(image.transpose(-1, -2))
+        """An RGB (3, 32, 32) image as the slot vector the client encrypts: the x_copies of its transpose as the
+        channels of a map in LAYOUTS[1] (zero-padded to its channels), in natural order."""
+        return LAYOUTS[1].pack(x_copies(image.transpose(-1, -2)))
 
     def _set_example_pt(self):
         self._img, self._category = self.load_cifar_sample()
