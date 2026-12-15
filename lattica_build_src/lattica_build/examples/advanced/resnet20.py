@@ -2,9 +2,12 @@
 weights and per-channel deltas. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU
 in its SlotsToCoefs, so the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv
 and its ReLU run without a bootstrap, on the input's levels."""
+import hashlib
+import io
 import json
 import pickle
 import random
+import zipfile
 from pathlib import Path
 
 import torch
@@ -57,6 +60,10 @@ DELTAS = [[[torch.tensor(RELU["delta"][f"L{layer}B{block}r{r}"], dtype=torch.flo
            for block in (1, 2, 3)] for layer in (1, 2, 3)]
 # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
 MESSAGE_SCALE = 2 ** (LOW_PRECISION.eval_mod_scale - RELU["log_delta"])
+# osmr/pytorchcv's resnet20_cifar10 weights (MIT), 94.03% on the CIFAR-10 test set, and the SHA-256 of the weights
+# file inside the archive. The ReLU fits above are for these weights.
+WEIGHTS_URL = "https://github.com/osmr/imgclsmob/releases/download/v0.0.163/resnet20_cifar10-0597-9b0024ac.pth.zip"
+WEIGHTS_SHA256 = "69cdcb9920f13f07e5ea82bcbc6d26a1a88acbf24e47984f8cc442aea830ed2e"
 
 # The official CIFAR-10 test batch, and the normalization the model was trained with.
 CIFAR_BATCH = Path(__file__).parent / "data" / "cifar10_test_batch"
@@ -165,12 +172,27 @@ class _ResnetGraph(HomOp):
         return self.head(x)
 
 
+def _download_weights() -> dict[str, torch.Tensor]:
+    """The state dict of WEIGHTS_URL, downloaded once into torch.hub's cache."""
+    archive = Path(torch.hub.get_dir()) / "checkpoints" / WEIGHTS_URL.rsplit("/", 1)[1]
+    if not archive.exists():
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        torch.hub.download_url_to_file(WEIGHTS_URL, str(archive), progress=False)
+    with zipfile.ZipFile(archive) as zipped:
+        (name,) = zipped.namelist()
+        data = zipped.read(name)
+    if hashlib.sha256(data).hexdigest() != WEIGHTS_SHA256:
+        raise ValueError(f"{archive} does not hold the weights that the example's ReLUs are fitted for; delete it to "
+                         f"download it again")
+    return torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
+
+
 class Pipeline(PipelineWrapper):
     def _load_model(self):
-        # chenyaofo's cifar10_resnet20 architecture with osmr/pytorchcv's resnet20_cifar10 weights (MIT), keys renamed
+        # chenyaofo's cifar10_resnet20 architecture takes pytorchcv's entries by position: they come in the same
+        # order under other names
         model = torch.hub.load("chenyaofo/pytorch-cifar-models", "cifar10_resnet20", pretrained=False, verbose=False)
-        model.load_state_dict(torch.load(Path(__file__).parent / "data" / "resnet20_cifar10_pytorchcv.pt",
-                                         map_location="cpu"))
+        model.load_state_dict(dict(zip(model.state_dict(), _download_weights().values(), strict=True)))
         model.eval()
         return model
 
