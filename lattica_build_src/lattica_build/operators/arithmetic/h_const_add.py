@@ -1,13 +1,13 @@
 """See `operators/arithmetic/README.md` for usage details."""
 
-from lattica_build.base_classes.hom_op import LayoutAwareOp
+from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
 from lattica_build.params.shape_tracing import (
-    fills_zero_padding, infer_broadcast_output_shape, infer_constant_packing_n_slots, repeat_period_over_ring,
+    fills_zero_padding, infer_broadcast_output_shape, infer_constant_packing_n_slots,
 )
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
-class HomConstAdd(LayoutAwareOp):
+class HomConstAdd(HomOp):
     """Add a plaintext constant tensor (with broadcasting) to a `HomValue`.
 
     This is a base operator (`OP_TYPE = HomOpType.ConstAdd`).
@@ -37,5 +37,4 @@ class HomConstAdd(LayoutAwareOp):
         return output
 
     def forward_clear(self, input):
-        input = repeat_period_over_ring(input, self.input_value, self.dims, self.internal_n)
         return input + self._clear_constant(input)

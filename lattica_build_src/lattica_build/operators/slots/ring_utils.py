@@ -13,13 +13,18 @@ hold the values, dropping the padding and the repeats.
 
 import torch
 
-from lattica_build.base_classes.hom_op import LayoutAwareOp
+from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.params.shape_tracing import has_zero_padding
 
 
-class SlotOp(LayoutAwareOp):
+class SlotOp(HomOp):
     """A slot operator: its clear execution computes on the slot layout of its input."""
+
+    # The traced value of the input and its ring size, set by clear execution of a traced graph (run_clear_section)
+    # as it sets `data`. Clear execution needs them: without a trace, the slot axis and the ring are unknown.
+    input_value: HomValue | None = None
+    internal_n: int | None = None
 
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         """The input's slot axis takes no zero padding and no repeats: it holds n_slots values, or whole rings when

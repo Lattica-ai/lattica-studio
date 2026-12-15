@@ -2,15 +2,13 @@
 
 from typing import Sequence
 
-from lattica_build.base_classes.hom_op import LayoutAwareOp
+from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
 from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
-from lattica_build.params.shape_tracing import (
-    infer_broadcast_output_shape, infer_constant_packing_n_slots, repeat_period_over_ring,
-)
+from lattica_build.params.shape_tracing import infer_broadcast_output_shape, infer_constant_packing_n_slots
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
-class HomConstMul(LayoutAwareOp):
+class HomConstMul(HomOp):
     """Multiply a `HomValue` by a plaintext constant tensor.
 
     This is a base operator (`OP_TYPE = HomOpType.ConstMul`). The op can
@@ -59,5 +57,4 @@ class HomConstMul(LayoutAwareOp):
         )
 
     def forward_clear(self, input):
-        input = repeat_period_over_ring(input, self.input_value, self.dims, self.internal_n)
         return input * self._clear_constant(input)

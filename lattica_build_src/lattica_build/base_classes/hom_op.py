@@ -197,14 +197,5 @@ class HomOp:
     # =============== enf of methods related to set_data ================== #
 
 
-class LayoutAwareOp(HomOp):
-    """An operator whose clear execution needs the layout of its input. Clear execution of a traced graph
-    (run_clear_section) sets the traced value of its first input and the ring size, as it sets `data`; without a
-    trace, the slot axis and the ring are unknown."""
-
-    input_value: 'HomValue | None' = None
-    internal_n: int | None = None
-
-
 class ClientOp(HomOp):
     """Marker base for operations that may only run on clear client data."""
