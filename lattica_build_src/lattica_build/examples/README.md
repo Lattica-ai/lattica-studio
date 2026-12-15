@@ -73,11 +73,11 @@ These modules live under `lattica_build.examples.advanced`.
 | `mnist_fc` | A batch of images: client normalization, crop and average; two FC layers with a square; client softmax |
 | `bootstrap` | Two bootstrapping operations |
 | `bitonic_sort` | Composite compare/exchange stages with bootstrapping |
-| `resnet20` | A full ResNet-20 pipeline using downloaded weights |
+| `resnet20` | A full ResNet-20 pipeline with every ReLU and the convolutions after it inside a bootstrap |
 | `rnn` | A recurrent layer unrolled over 128 timesteps with a polynomial tanh and bootstrapping |
 
-`resnet20` downloads a pretrained model when its pipeline is built. All basic
-examples are self-contained.
+`resnet20` downloads its model's architecture through `torch.hub` when its
+pipeline is built. All basic examples are self-contained.
 
 ## Use the Python API
 

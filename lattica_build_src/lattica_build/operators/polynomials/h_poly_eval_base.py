@@ -69,6 +69,11 @@ class HomPolyEvalBase(HomOp):
             b_next, b_curr = b_curr, 2 * x * b_curr - b_next + coefficient
         return b_curr - x * b_next
 
+    def _infer_polynomial(self, hom_params, input: HomValue) -> HomValue:
+        # the backend's depth-optimal tree, at every degree
+        return infer_modswitch_by_num_levels(hom_params, input, num_levels=math.ceil(math.log2(self._degree + 1)),
+                                             rows_budget=self.rows_budget)
+
     def infer_output_level_and_scale(
         self,
         input: HomValue,
@@ -86,12 +91,4 @@ class HomPolyEvalBase(HomOp):
                 op_scale_up=None,
             )
 
-        # the backend's depth-optimal tree, at every degree
-        num_levels = math.ceil(math.log2(self._degree + 1))
-        input = infer_modswitch_by_num_levels(
-            hom_params,
-            input,
-            num_levels=num_levels,
-            rows_budget=self.rows_budget,
-        )
-        return input
+        return self._infer_polynomial(hom_params, input)
