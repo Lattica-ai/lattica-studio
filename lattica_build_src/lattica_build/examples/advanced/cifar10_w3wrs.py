@@ -16,7 +16,6 @@ fill the real parts of the ring's slots, so both bootstraps keep only the real p
 end the first pixel of the next row (1 image row down at 8 x 8, 2 rows down for the stride-2 reads of layer 1's map),
 and a read above or below the map is zero; the network is trained with these convs."""
 import dataclasses
-import itertools
 import math
 
 import torch
@@ -157,13 +156,10 @@ class _Graph(HomOp):
         message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
         layout = LAYOUTS[0]
         weight, bias = _tail(model.convs[0], model.norms[0], relus, "stem", torch.ones(3, dtype=torch.float64))[1]
-        # on the image's x copies (pack_image), tap (dy, dx) of channel c is tap dy of copy 3 c + dx: a 3 x 1 kernel
-        on_copies = weight.new_zeros(layout.channels, 9, 3, 1)
-        for c, d in itertools.product(range(3), range(3)):
-            on_copies[:, 3 * c + d, :, 0] = weight[:, c, :, d]
+        kernel = resnet20.on_copies(weight)
         image_hw = (layout.height, layout.width)
-        self.stem_conv = HomNjConv(on_copies.shape, image_hw, padding=(1, 0), bias=True,
-                                   dense=layout.dense).set_data(on_copies, bias)
+        self.stem_conv = HomNjConv(kernel.shape, image_hw, padding=(1, 0), bias=True,
+                                   dense=layout.dense).set_data(kernel, bias)
         self.stem_act, delta = _activation_op(relus, 0)
         weight, bias = _tail(model.convs[1], model.norms[1], relus, "L1", delta)[1]
         self.conv1 = HomNjConv(weight.shape, image_hw, stride=CONVS[1][1], padding=1, bias=True,
@@ -206,11 +202,6 @@ class Pipeline(resnet20.Pipeline):
 
     @staticmethod
     def pack_image(image):
-        """An RGB (3, 32, 32) image as the slot vector the client encrypts: nine copies as the channels of a map in
-        LAYOUTS[0] (zero-padded to its channels), in natural order. Copy 3 c + d is channel c shifted by d - 1 pixels
-        along x, with zeros shifted in: its pixel (y, x) is the image's (y, x + d - 1). The stem's conv then reads
-        each copy along y only, which takes fewer rotations than reading the image along both axes."""
-        layout = LAYOUTS[0]
-        wide = torch.nn.functional.pad(image, (1, 1))
-        copies = torch.stack([wide[c, :, d:d + image.shape[-1]] for c in range(3) for d in range(3)])
-        return layout.pack(copies)
+        """An RGB (3, 32, 32) image as the slot vector the client encrypts: its nine shifted copies (resnet20.x_copies)
+        as the channels of a map in LAYOUTS[0] (zero-padded to its channels), in natural order."""
+        return LAYOUTS[0].pack(resnet20.x_copies(image))
