@@ -2,7 +2,6 @@
 weights and per-channel deltas. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU
 in its SlotsToCoefs, so the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv
 and its ReLU run without a bootstrap, on the input's levels."""
-import hashlib
 import io
 import json
 import pickle
@@ -16,6 +15,7 @@ from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.base_classes.pipeline_wrapper import PipelineWrapper
+from lattica_build.examples.downloads import fetch
 from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.client_ops import Softmax
@@ -60,10 +60,10 @@ DELTAS = [[[torch.tensor(RELU["delta"][f"L{layer}B{block}r{r}"], dtype=torch.flo
            for block in (1, 2, 3)] for layer in (1, 2, 3)]
 # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
 MESSAGE_SCALE = 2 ** (LOW_PRECISION.eval_mod_scale - RELU["log_delta"])
-# osmr/pytorchcv's resnet20_cifar10 weights (MIT), 94.03% on the CIFAR-10 test set, and the SHA-256 of the weights
-# file inside the archive. The ReLU fits above are for these weights.
+# osmr/pytorchcv's resnet20_cifar10 weights (MIT), 94.03% on the CIFAR-10 test set, and the archive's SHA-256. The
+# ReLU fits above are for these weights.
 WEIGHTS_URL = "https://github.com/osmr/imgclsmob/releases/download/v0.0.163/resnet20_cifar10-0597-9b0024ac.pth.zip"
-WEIGHTS_SHA256 = "69cdcb9920f13f07e5ea82bcbc6d26a1a88acbf24e47984f8cc442aea830ed2e"
+WEIGHTS_SHA256 = "b6c623f0bc4c0dec4bb7cbf97e051616c8227d792f947d000f57722dafc09810"
 
 # The official CIFAR-10 test batch, and the normalization the model was trained with.
 CIFAR_BATCH = Path(__file__).parent / "data" / "cifar10_test_batch"
@@ -173,18 +173,10 @@ class _ResnetGraph(HomOp):
 
 
 def _download_weights() -> dict[str, torch.Tensor]:
-    """The state dict of WEIGHTS_URL, downloaded once into torch.hub's cache."""
-    archive = Path(torch.hub.get_dir()) / "checkpoints" / WEIGHTS_URL.rsplit("/", 1)[1]
-    if not archive.exists():
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        torch.hub.download_url_to_file(WEIGHTS_URL, str(archive), progress=False)
-    with zipfile.ZipFile(archive) as zipped:
+    """The state dict of WEIGHTS_URL, downloaded once (fetch)."""
+    with zipfile.ZipFile(fetch(WEIGHTS_URL, WEIGHTS_SHA256)) as zipped:
         (name,) = zipped.namelist()
-        data = zipped.read(name)
-    if hashlib.sha256(data).hexdigest() != WEIGHTS_SHA256:
-        raise ValueError(f"{archive} does not hold the weights that the example's ReLUs are fitted for; delete it to "
-                         f"download it again")
-    return torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
+        return torch.load(io.BytesIO(zipped.read(name)), map_location="cpu", weights_only=True)
 
 
 class Pipeline(PipelineWrapper):
