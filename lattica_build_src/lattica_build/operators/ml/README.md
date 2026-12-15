@@ -35,8 +35,8 @@ This folder contains model-oriented operators used to build encrypted inference 
   `n_slots`-dependent ops after it.
 - `HomMuxConv` and `HomNjConv` share `HomSlotConv`: the same arguments (`kernel_shape`, `image_hw`, `stride`,
   `padding`, `dilation`, `bias`, `groups`), each on its own layout. `groups` is torch's: `kernel_shape` is
-  `(C_out, C_in / groups, kh, kw)`, and the op plans only the rotations between the channels of one group, so a
-  grouped or depthwise conv pays for no rotation it does not use.
+  `(C_out, C_in / groups, kh, kw)`. The backend plans a rotation only if one of its weights is not zero, so neither a
+  grouped conv nor a kernel with zero channels pays for a rotation it does not use.
 - `HomNjConv` takes a ciphertext whose first values are the input map's in `NjLayout` (natural order) and returns the
   output map's values in ciphertexts of the same slot count: `(n_slots,)` when one holds the map, `(parts, n_slots)`
   only when none does. `NjLayout` keeps a `(C, 8p, 8p)` map as `C p**2` slices of 128 values, one
