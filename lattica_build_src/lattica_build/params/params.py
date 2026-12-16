@@ -5,7 +5,7 @@ from numbers import Real
 from dataclasses import dataclass
 from typing import Any, Sequence, Tuple, Union
 
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS, BootstrappingParams
+from lattica_build.params.bootstrapping_params import BootstrappingParams
 
 QListNorm = Tuple[Tuple[int, ...], ...]
 QListInput = Sequence[Sequence[int]]
@@ -44,12 +44,12 @@ class HomParams:
     # With a bootstrap: fresh ciphertexts hold this many pipeline rows, counted from the bottom of the chain (the
     # last pipeline rows), plus the bootstrap base. None: all the pipeline rows.
     num_init_rows: int | None = None
-    # Bootstrapping: real slots (one EvalMod) or complex; StC first (slim) or last.
-    real_boot: bool = True
+    # Bootstrapping: StC first (slim) or last. Slot types come from the pipeline trace.
     slim_boot: bool = False
     n_slots: int | None = None
-    # Bootstrapping: the BOOT_PRECISIONS profile, which sets the bootstrap's precision and chain.
-    boot_precision: str = "full"
+    # Bootstrapping: True picks the LOW_PRECISION profile, False FULL_PRECISION. The profile sets the bootstrap's
+    # precision and its chain.
+    low_precision_boot: bool = False
     # Fresh input ciphertexts also hold the bootstrap's StC primes, as SLIM's do: more levels before the first
     # bootstrap, for layers that run without one.
     input_holds_stc_rows: bool = False
@@ -126,11 +126,9 @@ class HomParams:
                              f"pipeline rows; got {self.num_init_rows!r}.")
         if not (self.boot_stc_primes is None or (isinstance(self.boot_stc_primes, int) and self.boot_stc_primes >= 1)):
             raise ValueError(f"boot_stc_primes must be None or a positive int; got {self.boot_stc_primes!r}.")
-        for name in ("real_boot", "slim_boot", "input_holds_stc_rows"):
+        for name in ("slim_boot", "low_precision_boot", "input_holds_stc_rows"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool; got {getattr(self, name)!r}.")
-        if self.boot_precision not in BOOT_PRECISIONS:
-            raise ValueError(f"boot_precision must be one of {sorted(BOOT_PRECISIONS)}; got {self.boot_precision!r}.")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -148,10 +146,9 @@ class HomParams:
             "pt_scale": self.pt_scale,
             "bootstrapping": self.bootstrapping,
             "num_init_rows": self.num_init_rows,
-            "real_boot": self.real_boot,
             "slim_boot": self.slim_boot,
             "n_slots": self.n_slots,
-            "boot_precision": self.boot_precision,
+            "low_precision_boot": self.low_precision_boot,
             "input_holds_stc_rows": self.input_holds_stc_rows,
             "consumption_order": self.consumption_order,
             # the chain BootstrappingParams.for_slot_counts chose, so from_dict rebuilds it
@@ -182,8 +179,8 @@ class HomParams:
         params = cls(**d)
         if bootstrapping:
             params.boot_params = BootstrappingParams(
-                params.real_boot, params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
-                lcr_first_cts=boot_lcr_first_cts, precision=params.boot_precision,
+                params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
+                lcr_first_cts=boot_lcr_first_cts, low_precision=params.low_precision_boot,
                 stc_primes=params.boot_stc_primes)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)

@@ -142,10 +142,11 @@ def test_serialized_clear_execution_expands_to_ring_size():
 
 
 def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
-    """Expand feeds a MatMul whose data is one block of internal_n records."""
+    """Expand feeds a MatMul whose data is one block of internal_n records. Expand takes log2(8) = 3 levels and the
+    MatMul one, so the chain has 5 primes: the output keeps the last."""
     from lattica_build.operators.ml.h_mat_mul import HomMatMul
 
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 5,
                        pt_scale=2**30, num_special_primes=1, n_slots=8)
     db = torch.randn(1, params.internal_n, 8, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     matmul = HomMatMul(dims=tuple(db.shape), mul_axis=-1)
@@ -485,27 +486,14 @@ def test_clear_execution_does_not_trace():
 
 
 def test_mnist_composite_example_predicts_known_digits():
+    """The example's clear model on the MNIST test set."""
     from lattica_build.examples.advanced import mnist_fc
 
-    examples_data = (
-        Path(__file__).resolve().parents[1]
-        / "lattica_build/examples/advanced/data"
-    )
-    batch_path = examples_data / "mnist_test_batch.pt"
-    if not batch_path.exists():
-        raise SkipTest("MNIST test fixture is not available")
-
-    batch = torch.load(batch_path, weights_only=True, map_location="cpu")
-    images = batch["images"]
-    labels = batch["labels"]
-    sample_indices = torch.randperm(images.shape[0])[:mnist_fc.BATCH]
-    images = images[sample_indices]
-    labels = labels[sample_indices]
-
-    pipeline = mnist_fc.Pipeline()
-    predictions = pipeline.build_pipeline().forward_clear(images, hom_params=pipeline.build_params()).argmax(dim=-1)
+    images, labels = mnist_fc.load_test_set()
+    example = mnist_fc.Pipeline(batch_size=len(labels))
+    predictions = example.build_pipeline().forward_clear(images, hom_params=example.build_params()).argmax(dim=-1)
     accuracy = (predictions == labels).float().mean()
-    assert accuracy >= 0.95, f"clear MNIST accuracy was only {accuracy.item():.1%}"
+    assert accuracy >= 0.97, f"clear MNIST accuracy was only {accuracy.item():.2%}"
 
 
 def test_forward_clear_runs_a_built_artifact_without_serializing(tmp_path, monkeypatch):
@@ -517,7 +505,7 @@ def test_forward_clear_runs_a_built_artifact_without_serializing(tmp_path, monke
     example = mnist_fc.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    x = torch.rand(mnist_fc.INPUT_SHAPE) * 255
+    x = torch.rand(example.input_shape)
     expected = pipeline.forward_clear(x, hom_params=params)
 
     artifact = build(pipeline, params, tmp_path / "mnist.zip")
@@ -539,7 +527,7 @@ def test_forward_clear_uses_the_artifact_over_hom_params(tmp_path, monkeypatch):
     example = mnist_fc.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    x = torch.rand(mnist_fc.INPUT_SHAPE)
+    x = torch.rand(example.input_shape)
     expected = pipeline.forward_clear(x, hom_params=params)
     artifact = build(pipeline, params, tmp_path / "mnist.zip")
 
@@ -803,6 +791,38 @@ def test_fused_conv_tail_refuses_what_the_layout_cannot_hold(out_channels, kerne
         op.infer_output_shape(HomValue(tensor_shape=shape), internal_n=4096)
 
 
+@pytest.mark.parametrize("tails, s1_levels, match", [
+    ([{"kind": "conv", "stride": 1}], (4, 2), "sum to S1's 7 stages"),
+    ([{"kind": "conv", "stride": 1}], (7, 0), "sum to S1's 7 stages"),
+    ([{"kind": "Conv", "stride": 1}], (4, 3), "kind must be 'conv' or 'scale'"),
+    ([{"kind": "conv"}], (4, 3), "positive int stride"),
+], ids=["stages missing", "empty level", "unknown kind", "no stride"])
+def test_fused_slots_to_coefs_refuses_levels_and_tails_it_cannot_run(tails, s1_levels, match):
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+
+    with pytest.raises(ValueError, match=match):
+        HomFusedSlotsToCoefs(tails, s1_levels, "natural", 2 ** 28, 1)
+
+
+def test_fused_slots_to_coefs_maps_hold_at_least_two_slices():
+    """A map's two halves are whole slices: a tail of one channel at one phase outputs a map of two slices, 128
+    slots, and an input map of one slice is refused. A conv tail without its bias is refused, and so is a layout
+    whose phases are not a power of two."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import NjLayout
+
+    op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (7,), "natural", 2 ** 28, 1)
+    op.set_data(torch.zeros(1, 2, 3, 3), torch.zeros(1))
+    assert op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096).tensor_shape == (128,)
+    with pytest.raises(ValueError, match="at least two slices"):
+        op.infer_output_shape(HomValue(tensor_shape=(128,)), internal_n=4096)
+    op.set_data(torch.zeros(1, 2, 3, 3))
+    with pytest.raises(ValueError, match="the tails take 2 tensors"):
+        op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
+    with pytest.raises(ValueError, match="power of two"):
+        NjLayout(1, 3)
+
+
 def test_fused_slots_to_coefs_clear_takes_fewer_channels_than_the_map_holds():
     """A map that holds 4 channels at 1 phase, with 3 in use: a conv tail from 3 channels to 3 and a scale tail of 3
     give maps of 4 channels each, the fourth zero."""
@@ -893,3 +913,27 @@ def test_fused_bootstrap_clear_reads_a_dense_map_inside_its_slices(kernel):
                             padded_tails=True).set_data(activation, weight, bias)(coefficient_encoded)
     expected = torch.nn.functional.conv2d(activated[None], weight, bias, stride=2, padding=reach)[0]
     torch.testing.assert_close(NjLayout(2, 2).unpack(torch.cat((out.real, out.imag))), expected)
+
+
+def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
+    pipeline = HomomorphicPipeline(
+        hom=SequentialHomOp(Bootstrap(), HomCombineRealImag(), Bootstrap(), HomSplitRealImag(), Bootstrap()),
+        input_shape=(2, 32), n_axis=-1)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, num_special_primes=3, n_slots=32)
+    artifact = pipeline.serialize(params)
+    nodes = json.loads(artifact[0])['pipeline_sections']['hom']['child_ops']
+    assert [node['output']['is_complex'] for node in nodes] == [False, True, True, False, False]
+    x = torch.arange(64, dtype=torch.float64).reshape(2, 32) / 64
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), 2 * x)
+
+
+def test_combine_preserves_complex_inputs_in_trace_and_clear_execution():
+    pipeline = HomomorphicPipeline(hom=HomCombineRealImag(), input_shape=(2, 8), input_is_complex=True)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    artifact = pipeline.serialize(params)
+    assert json.loads(artifact[0])['pipeline_sections']['hom']['output']['is_complex']
+    real = torch.arange(16, dtype=torch.float64).reshape(2, 8)
+    x = real + .5j * real.flip(-1)
+    expected = x[0] + 1j * x[1]
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), expected)
