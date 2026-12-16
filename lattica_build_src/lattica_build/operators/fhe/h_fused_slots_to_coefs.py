@@ -1,5 +1,6 @@
 """See `operators/fhe/README.md` for usage details."""
 
+import itertools
 import math
 
 import torch
@@ -12,6 +13,44 @@ from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
+def _s1_points(size: int) -> torch.Tensor:
+    """The points z_t at which S1 evaluates a slice of `size` values, one per slot t: z_t = zeta**(5**t), zeta the
+    4 size-th root of unity exp(2 pi i / (4 size)). Each is a root of Y**size = i, and S1 takes Y**c to z_t**c with no
+    other factor."""
+    exponents = torch.tensor([pow(5, t, 4 * size) for t in range(size)], dtype=torch.float64)
+    return torch.exp(2j * math.pi * exponents / (4 * size))
+
+
+def _s1_basis_values(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, stride: int, read: NjLayout,
+                     output: NjLayout) -> torch.Tensor:
+    """A conv's output map in S1's basis, [output.size] complex: slot o S + t holds output slice o's polynomial at
+    z_t, from the map x [C, H, W] that the conv reads in the dense layout `read` and writes in the dense `output`, both
+    in slices of S values (zero padding k // 2, the dense layout's reads past a row's ends). The product of a slice
+    with Y**-s in R[Y] / (Y**S - i) moves a term past the slice's end to its start times i and a term before its start
+    to its end times -i, into the guard, so these values hold the guard too. At the points the conv is one product per
+    input slice: a tap (dy, dx) that reads si slice rows down and sj slices right multiplies by z**-(si row + sj)."""
+    weight, bias = weight.to(x.device, torch.float64), bias.to(x.device, torch.float64)
+    co, ci, k, _ = weight.shape
+    size, px = read.slice_size, read.phases
+    py = SUB * SUB * px // size
+    qy, qx = py // stride, px // stride
+    points = _s1_points(size).to(x.device)
+    spectra = torch.zeros(co, qy, qx, ci, py, px, size, dtype=torch.complex128, device=x.device)
+    taps = range(-(k // 2), k // 2 + 1)
+    for c, d, dy, dx in itertools.product(range(qy), range(qx), taps, taps):
+        si, a = divmod(stride * c + dy, py)
+        sj, b = divmod(stride * d + dx, px)
+        spectra[:, c, d, :, a, b] += weight[:, :, dy + k // 2, dx + k // 2, None] * points ** -(si * read.row + sj)
+    powers = points[None, :] ** torch.arange(size, device=x.device)[:, None]
+    slices = read.pack(x[:ci].to(torch.float64)).reshape(-1, size)[:ci * py * px].to(torch.complex128) @ powers
+    values = torch.einsum("ost,st->ot", spectra.reshape(co * qy * qx, ci * py * px, size), slices)
+    # the bias is constant over an output slice's coefficients
+    values = values + torch.repeat_interleave(bias, qy * qx)[:, None] * powers.sum(0)
+    out = torch.zeros(output.size, dtype=torch.complex128, device=x.device)
+    out[:values.numel()] = values.reshape(-1)
+    return out
+
+
 @on_batch_axes
 class HomFusedSlotsToCoefs(HomOp):
     """A bootstrap's SlotsToCoefs (StC) with the next linear layers inside, on a map's values in slots: each linear
@@ -21,7 +60,8 @@ class HomFusedSlotsToCoefs(HomOp):
     cover them, and on a dense map its reads past a row's ends land on other rows, as NjLayout states; the stride
     divides the phases, a dense map's along y) or
     {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(S) stages for the slices of S values the
-    tails read, acts inside each slice and runs once for all the tails.
+    tails read, acts inside each slice and runs once for all the tails. A conv tail with "s1_basis": True outputs its
+    map in S1's basis instead (_s1_basis_values): on a dense map that it reads and writes in slices of the same size.
 
     Input: the values of a map in NjLayout at p = `phases` phases, padded or dense, in input_order "natural" or "s1":
     a dense map's n_slots values in one ciphertext, (n_slots,); a padded map's 2 n_slots values in two ciphertexts
@@ -36,7 +76,8 @@ class HomFusedSlotsToCoefs(HomOp):
     hold what the convolution moved out of the slices, which a HomFusedBootstrap drops. n_out is the smallest power
     of two whose map holds every tail's channels; a map's first channels are its tail's and the others are zero. One
     tail gives that value, several give them stacked on a new first axis. n_out is at most the input map's values and
-    the ring's slots.
+    the ring's slots. A tail in S1's basis gives, in place of its coefficient-encoded map, its map's slices evaluated
+    at S1's points: slot o S + t holds output slice o's polynomial at z_t (_s1_basis_values), complex.
     Levels: one per S1 level and one for the tails; the output is at target_output_scale.
 
     Args:
@@ -110,6 +151,8 @@ class HomFusedSlotsToCoefs(HomOp):
                                  f"{read.phases} phases")
             if tail["kind"] != "conv":
                 continue
+            if tail.get("s1_basis") and not read.dense:
+                raise ValueError("a tail in S1's basis reads a dense map")
             height, kernel = tensors[0].shape[-2:]
             if height != kernel or kernel % 2 == 0 or (
                     not read.dense and math.ceil((kernel // 2) / phases) > read.pad):
@@ -139,6 +182,11 @@ class HomFusedSlotsToCoefs(HomOp):
         # a dense map's read past a row's end lands py image rows down
         py = SUB * SUB * read.phases // read.slice_size
         for (tail, tensors), output in zip(self._tail_tensors(data), self._output_layouts(read, data)):
+            if tail.get("s1_basis"):
+                if output.slice_size != read.slice_size:
+                    raise ValueError("a tail in S1's basis writes slices of the size it reads")
+                outputs.append(_s1_basis_values(x, *tensors, tail["stride"], read, output))
+                continue
             if tail["kind"] == "conv":
                 weight, bias = (tensor.to(x) for tensor in tensors)
                 pad = weight.shape[-1] // 2
