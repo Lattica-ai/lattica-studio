@@ -563,7 +563,7 @@ def test_bitonic_sort_composite_example_sorts_input():
     example.verify_results(result, expected)
 
 
-@pytest.mark.parametrize("module", ["resnet20", "cifar10_w3wrs"])
+@pytest.mark.parametrize("module", ["resnet20", "cifar10_w3wqg"])
 def test_resnet_composite_example_matches_pretrained_model(module):
     from lattica_build.examples.advanced import resnet20
 
