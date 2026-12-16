@@ -507,27 +507,14 @@ def test_clear_execution_does_not_trace():
 
 
 def test_mnist_composite_example_predicts_known_digits():
+    """The example's clear model on the MNIST test set."""
     from lattica_build.examples.advanced import mnist_fc
 
-    examples_data = (
-        Path(__file__).resolve().parents[1]
-        / "lattica_build/examples/advanced/data"
-    )
-    batch_path = examples_data / "mnist_test_batch.pt"
-    if not batch_path.exists():
-        raise SkipTest("MNIST test fixture is not available")
-
-    batch = torch.load(batch_path, weights_only=True, map_location="cpu")
-    images = batch["images"]
-    labels = batch["labels"]
-    sample_indices = torch.randperm(images.shape[0])[:mnist_fc.BATCH]
-    images = images[sample_indices]
-    labels = labels[sample_indices]
-
-    pipeline = mnist_fc.Pipeline()
-    predictions = pipeline.build_pipeline().forward_clear(images, hom_params=pipeline.build_params()).argmax(dim=-1)
+    images, labels = mnist_fc.load_test_set()
+    example = mnist_fc.Pipeline(batch_size=len(labels))
+    predictions = example.build_pipeline().forward_clear(images, hom_params=example.build_params()).argmax(dim=-1)
     accuracy = (predictions == labels).float().mean()
-    assert accuracy >= 0.95, f"clear MNIST accuracy was only {accuracy.item():.1%}"
+    assert accuracy >= 0.97, f"clear MNIST accuracy was only {accuracy.item():.2%}"
 
 
 def test_forward_clear_runs_a_built_artifact_without_serializing(tmp_path, monkeypatch):
@@ -539,7 +526,7 @@ def test_forward_clear_runs_a_built_artifact_without_serializing(tmp_path, monke
     example = mnist_fc.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    x = torch.rand(mnist_fc.INPUT_SHAPE) * 255
+    x = torch.rand(example.input_shape)
     expected = pipeline.forward_clear(x, hom_params=params)
 
     artifact = build(pipeline, params, tmp_path / "mnist.zip")
@@ -561,7 +548,7 @@ def test_forward_clear_uses_the_artifact_over_hom_params(tmp_path, monkeypatch):
     example = mnist_fc.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    x = torch.rand(mnist_fc.INPUT_SHAPE)
+    x = torch.rand(example.input_shape)
     expected = pipeline.forward_clear(x, hom_params=params)
     artifact = build(pipeline, params, tmp_path / "mnist.zip")
 
@@ -732,3 +719,27 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     halves = HomSplitRealImag()(conv(packed))
     expected = torch.nn.functional.conv2d(maps, weight, stride=stride, padding=1)
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
+
+
+def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
+    pipeline = HomomorphicPipeline(
+        hom=SequentialHomOp(Bootstrap(), HomCombineRealImag(), Bootstrap(), HomSplitRealImag(), Bootstrap()),
+        input_shape=(2, 32), n_axis=-1)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, num_special_primes=3, n_slots=32)
+    artifact = pipeline.serialize(params)
+    nodes = json.loads(artifact[0])['pipeline_sections']['hom']['child_ops']
+    assert [node['output']['is_complex'] for node in nodes] == [False, True, True, False, False]
+    x = torch.arange(64, dtype=torch.float64).reshape(2, 32) / 64
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), 2 * x)
+
+
+def test_combine_preserves_complex_inputs_in_trace_and_clear_execution():
+    pipeline = HomomorphicPipeline(hom=HomCombineRealImag(), input_shape=(2, 8), input_is_complex=True)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    artifact = pipeline.serialize(params)
+    assert json.loads(artifact[0])['pipeline_sections']['hom']['output']['is_complex']
+    real = torch.arange(16, dtype=torch.float64).reshape(2, 8)
+    x = real + .5j * real.flip(-1)
+    expected = x[0] + 1j * x[1]
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), expected)
