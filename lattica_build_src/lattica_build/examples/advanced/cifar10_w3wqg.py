@@ -19,14 +19,18 @@ a row's end the first pixel of the next row (1 image row down at 8 x 8, 2 rows d
 layer 1's map). Layer 2's read above or below the map is zero, and layer 3's lands on the guard (_wrap); the network
 is trained with these convs."""
 import dataclasses
+import json
 import math
 
 import torch
 
 from lattica_build.base_classes.hom_op import HomOp
+from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.examples.advanced import resnet20
 from lattica_build.examples.advanced.resnet20 import DATA, Relus
+from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
+from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
 from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
@@ -34,8 +38,9 @@ from lattica_build.operators.ml.h_conv import HomConvBase
 from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
+from lattica_build.operators.shape.h_slice import HomSlice
 from lattica_build.operators.slots.h_conj import HomConj
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS
+from lattica_build.params.bootstrapping_params import LOW_PRECISION
 
 # Per conv, its output channels and stride: the stem's, then layers 1 to 3
 CONVS = ((16, 1), (64, 2), (256, 2), (256, 1))
@@ -174,7 +179,7 @@ class _Graph(HomOp):
         super().__init__()
         relus = model.relus
         # a bootstrap's input scale, q0 / 2**log_delta, where every conv before a bootstrap puts its output
-        message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
+        message_scale = 2 ** (LOW_PRECISION.eval_mod_scale - relus.log_delta)
         layout = LAYOUTS[0]
         image_hw = (layout.height, layout.width)
         weight, bias = _fold(model.convs[0].weight, model.norms[0], relus.deltas["stem"],
@@ -234,8 +239,25 @@ class Pipeline(resnet20.Pipeline):
         # so it is encrypted at their scale: each squaring in an activation then keeps the scale.
         return dataclasses.replace(super().build_params(), input_eval_primes=1, pt_scale=2 ** 26)
 
+    def build_pipeline(self):
+        # v * conj(v) has a zero imaginary part that the graph does not drop, so the logits are complex: the client
+        # keeps them as they are, without resnet20's softmax
+        self._model = self._load_model()
+        scale, shift = resnet20._normalization(self.pack_image)
+        pipeline = HomomorphicPipeline(
+            client_pre=[HomConstMul(dims=scale.shape).set_data(scale), HomConstAdd(dims=shift.shape).set_data(shift)],
+            hom=self.build_graph(),
+            client_post=[HomSlice(dim=0, key=slice(0, resnet20.N_CLASSES))],
+            input_shape=tuple(scale.shape),
+        )
+        pipeline.add_client_preprocessing_data(json.dumps({"labels": resnet20.CIFAR10_CLASSES}).encode())
+        return pipeline
+
     @staticmethod
     def pack_image(image):
         """An RGB (3, 32, 32) image as the slot vector the client encrypts: its nine shifted copies (resnet20.x_copies)
         as the channels of a map in LAYOUTS[0] (zero-padded to its channels), in natural order."""
         return LAYOUTS[0].pack(resnet20.x_copies(image))
+
+    def verify_results(self, actual, expected):
+        super().verify_results(actual.real, expected)

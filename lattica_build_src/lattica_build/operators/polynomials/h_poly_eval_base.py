@@ -36,8 +36,11 @@ class HomPolyEvalBase(HomOp):
         rows_budget: Sequence[int] | None = None,
     ) -> None:
         super().__init__()
+        coefs_tensor = torch.as_tensor(coefs)
+        if coefs_tensor.is_complex():
+            raise ValueError("Polynomial coefficients must be real")
         self.coefs = coefs
-        self._degree = torch.as_tensor(coefs).shape[-1] - 1
+        self._degree = coefs_tensor.shape[-1] - 1
         self.left = left
         self.right = right
         self.tol = tol

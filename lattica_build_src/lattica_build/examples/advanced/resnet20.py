@@ -1,12 +1,14 @@
-"""ResNet-20 on CIFAR-10 at N = 2**15 with every ReLU inside a bootstrap, on the "nj" chain, with osmr/pytorchcv's
+"""ResNet-20 on CIFAR-10 at N = 2**15 with every ReLU inside a low-precision bootstrap, with osmr/pytorchcv's
 weights and per-channel deltas. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU
 in its SlotsToCoefs, so the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv
 and its ReLU run without a bootstrap, on the input's levels. The client sends the image as three shifted copies per
 color channel (see x_copies), so the first conv reads along one axis only, which takes fewer rotations."""
+import io
 import itertools
 import json
 import pickle
 import random
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.base_classes.pipeline_wrapper import PipelineWrapper
+from lattica_build.examples.downloads import fetch
 from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.client_ops import Softmax
@@ -27,13 +30,13 @@ from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_nj_conv import SUB, HomNjConv, NjLayout, bit_reverse_slices
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.shape.h_slice import HomSlice
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS
+from lattica_build.params.bootstrapping_params import LOW_PRECISION
 from lattica_build.params.params import HomParams
 
 N = 2 ** 15
 PT_SCALE = 2 ** 26
 # One word of two 26-bit primes. A bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and
-# the convolutions. They come from the chain's StC primes, this word and the 26-bit prime of the "nj" profile's base
+# the convolutions. They come from the chain's StC primes, this word and the 26-bit prime of LOW_PRECISION's base
 # word, so the chain gets 4 StC primes. The input has the same 7 levels: the first conv, its ReLU (4), S1 in one level
 # and the convolutions.
 Q_LIST_PRECISION = ((52, 26),)
@@ -58,6 +61,10 @@ DATA = Path(__file__).parent / "data"
 #   u(s) on [-s_max, s_max] and q_c an even degree-12 least-squares fit of |u(s)| on the channel's recorded inputs,
 #   plus 1e-3 of a uniform weight over [0, s_max]; s_max is the sine of 1.3.
 RELU = json.loads((DATA / "resnet20_relu_per_channel_deg12_folded.json").read_text())
+# osmr/pytorchcv's resnet20_cifar10 weights (MIT), 94.03% on the CIFAR-10 test set, and the archive's SHA-256. The
+# ReLU fits above are for these weights.
+WEIGHTS_URL = "https://github.com/osmr/imgclsmob/releases/download/v0.0.163/resnet20_cifar10-0597-9b0024ac.pth.zip"
+WEIGHTS_SHA256 = "b6c623f0bc4c0dec4bb7cbf97e051616c8227d792f947d000f57722dafc09810"
 
 # The official CIFAR-10 test batch, and the normalization the model was trained with.
 CIFAR_BATCH = Path(__file__).parent / "data" / "cifar10_test_batch"
@@ -207,7 +214,7 @@ class _ResnetGraph(HomOp):
     def __init__(self, model, relus, s1_levels):
         super().__init__()
         # A bootstrap's input scale, q0 / 2**log_delta, where every bootstrap puts its convolutions' output
-        message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
+        message_scale = 2 ** (LOW_PRECISION.eval_mod_scale - relus.log_delta)
         stages = (model.layer1, model.layer2, model.layer3)
         blocks = [(layer, block, model_block) for layer, stage in enumerate(stages, 1)
                   for block, model_block in enumerate(stage, 1)]
@@ -226,6 +233,13 @@ class _ResnetGraph(HomOp):
         return self.head(x)
 
 
+def _download_weights() -> dict[str, torch.Tensor]:
+    """The state dict of WEIGHTS_URL, downloaded once (fetch)."""
+    with zipfile.ZipFile(fetch(WEIGHTS_URL, WEIGHTS_SHA256)) as zipped:
+        (name,) = zipped.namelist()
+        return torch.load(io.BytesIO(zipped.read(name)), map_location="cpu", weights_only=True)
+
+
 def _normalization(pack_image) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-slot scale and shift that turn the client's raw 0-255 pixels, packed by pack_image, into
     (x / 255 - mean) / std; zero off the image's slots."""
@@ -237,12 +251,12 @@ def _normalization(pack_image) -> tuple[torch.Tensor, torch.Tensor]:
 class Pipeline(PipelineWrapper):
     RELUS = _least_squares_relus()
     S1_LEVELS = (4, 3)
-    # chenyaofo's cifar10_resnet20 architecture with osmr/pytorchcv's resnet20_cifar10 weights (MIT), keys renamed
-    WEIGHTS = DATA / "resnet20_cifar10_pytorchcv.pt"
 
     def _load_model(self):
+        # chenyaofo's cifar10_resnet20 architecture takes pytorchcv's entries by position: they come in the same
+        # order under other names
         model = torch.hub.load("chenyaofo/pytorch-cifar-models", "cifar10_resnet20", pretrained=False, verbose=False)
-        model.load_state_dict(torch.load(self.WEIGHTS, map_location="cpu"))
+        model.load_state_dict(dict(zip(model.state_dict(), _download_weights().values(), strict=True)))
         model.eval()
         return model
 
@@ -271,8 +285,8 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self):
         return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024,
-                         num_special_primes=N_SPECIAL_PRIMES, real_boot=False, n_slots=N // 2,
-                         boot_precision="nj", input_holds_stc_rows=True)
+                         num_special_primes=N_SPECIAL_PRIMES, n_slots=N // 2,
+                         low_precision_boot=True, input_holds_stc_rows=True)
 
     @staticmethod
     def load_cifar_sample(index=None):

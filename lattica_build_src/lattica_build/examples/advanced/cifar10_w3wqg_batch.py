@@ -114,11 +114,10 @@ class Pipeline(w3wqg.Pipeline):
         self._model = self._load_model()
         scale, shift = resnet20._normalization(self.pack_image)
         dims = (self.BATCH, scale.shape[-1])
-        # the result's slots are complex (see logits)
         return HomomorphicPipeline(
             client_pre=[HomConstMul(dims=dims).set_data(scale.repeat(self.BATCH, 1)),
                         HomConstAdd(dims=dims).set_data(shift.repeat(self.BATCH, 1))],
-            hom=self.build_graph(), client_post=[], input_shape=dims, as_complex=True)
+            hom=self.build_graph(), client_post=[], input_shape=dims)
 
     @classmethod
     def logits(cls, result):
