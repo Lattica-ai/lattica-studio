@@ -108,12 +108,12 @@ class HomSlotConv(HomConvBase):
                  groups: int = 1) -> None:
         super().__init__()
         self.kernel_shape = tuple(kernel_shape)
+        self.out_channels = self.kernel_shape[0]
         self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
         self.with_modswitch = with_modswitch
         self.bias = bias
-        if not isinstance(groups, int) or groups < 1 or self.kernel_shape[0] % groups:
-            raise ValueError(f"groups must be a positive int that divides C_out = {self.kernel_shape[0]}; got "
-                             f"{groups!r}")
+        if not isinstance(groups, int) or groups < 1 or self.out_channels % groups:
+            raise ValueError(f"groups must be a positive int that divides C_out = {self.out_channels}; got {groups!r}")
         self.groups = groups
 
     @property

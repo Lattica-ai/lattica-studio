@@ -145,11 +145,10 @@ class HomNjConv(HomSlotConv):
 
     def _layouts(self, n_slots: int) -> tuple[NjLayout, NjLayout]:
         """The layout of the input's channels, in a ciphertext of n_slots slots, and the output map's."""
-        out_channels = self.kernel_shape[0]
         source = NjLayout.of_map(self.in_channels, *self.image_hw, self.pad)
         if source.size > n_slots:
             raise ValueError(f"HomNjConv reads a map of {source.size} values from {n_slots}")
-        return source, source.conv_output(out_channels, self.output_hw, n_slots)
+        return source, source.conv_output(self.out_channels, self.output_hw, n_slots)
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]

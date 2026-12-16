@@ -136,7 +136,6 @@ class HomMuxConv(HomSlotConv):
         super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups)
         self.row_gap = row_gap
         self.keep_gap = keep_gap
-        self.out_channels = self.kernel_shape[0]
         if keep_gap and self.stride[0] != self.stride[1]:
             raise ValueError(f"keep_gap needs a square stride, got {self.stride}")
         if keep_gap and self.out_channels != self.stride[1] * self.in_channels:
