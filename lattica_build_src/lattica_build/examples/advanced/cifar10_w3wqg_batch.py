@@ -1,4 +1,4 @@
-"""cifar10_w3wrs on BATCH images in one query, with every image's logits gathered into one ciphertext.
+"""cifar10_w3wqg on BATCH images in one query, with every image's logits gathered into one ciphertext.
 
 The client encrypts the images as one (BATCH, n) input. The server joins image p and image BATCH / 2 + p into one
 ciphertext z = a + i b, whose slots hold image a's values in their real parts and image b's in their imaginary parts,
@@ -9,9 +9,13 @@ channel c's polynomial p_c(u) becoming p_c(u + bias_c). The batch is then (2, BA
 index (e, p). From layer 1's activation on, the ops take the batch as axes between their own leading axes and the
 slots.
 
-The head leaves each image's 10 logits in a period of PERIOD slots, repeated over the ring. HomRepeatSlots views that
-period repeated over the result's slots, a mask keeps image b's copy at slots [PERIOD b, PERIOD b + 10), and the sum
-over the images adds the BATCH masked ciphertexts into one: image b's class c is slot PERIOD b + c of the result."""
+After the head, image b's ciphertext holds its logits in a period of PERIOD slots, so its plaintext is a polynomial
+in W**(n / PERIOD), with W the ring's variable and n the ring's slots. The server multiplies it by W**b, which is an
+exact plaintext at scale 1 and takes no level, and adds the BATCH products: the result's plaintext is
+sum_b W**b logits_b, and BATCH is at most n / PERIOD. Slot j of the ring holds a polynomial's value at
+w_j = exp(2 pi i 5**j / (4 n)), so slot PERIOD k + c of the result is sum_b w_(PERIOD k + c)**b logits_b[c]. For each
+class c these are n / PERIOD equations in the images' logits, with a matrix that is sqrt(n / PERIOD) times a unitary
+one: Pipeline.logits solves them on the decrypted result."""
 import math
 
 import numpy as np
@@ -19,7 +23,7 @@ import torch
 
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.examples.advanced import cifar10_w3wrs as w3wrs
+from lattica_build.examples.advanced import cifar10_w3wqg as w3wqg
 from lattica_build.examples.advanced import resnet20
 from lattica_build.operators.arithmetic.h_axis_sum import HomAxisSum
 from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
@@ -32,6 +36,15 @@ from lattica_build.operators.slots.h_repeat_slots import HomRepeatSlots
 N_CLASSES = 10
 # The head's slot period: the 10 classes, padded to a power of 2
 PERIOD = 16
+N_SLOTS = resnet20.N // 2
+
+
+def _powers(batch):
+    """W**b at every slot of the ring, for b < batch: [batch, N_SLOTS], entry (b, j) is w_j**b. The exponents
+    b 5**j are reduced mod 4 N_SLOTS as integers, so each entry is exact to the float's precision."""
+    roots = torch.tensor([pow(5, j, 4 * N_SLOTS) for j in range(N_SLOTS)])
+    exponents = torch.arange(batch)[:, None] * roots[None, :] % (4 * N_SLOTS)
+    return torch.exp(2j * math.pi * exponents.double() / (4 * N_SLOTS))
 
 
 def _chebyshev_shifted(coefs, shift):
@@ -62,32 +75,31 @@ def _bias_into_activation(conv, activation, layout):
     activation.set_data(_chebyshev_shifted(activation.data, shift))
 
 
-class _Graph(w3wrs._Graph):
+class _Graph(w3wqg._Graph):
     def __init__(self, model, s1_levels, batch):
         super().__init__(model, s1_levels)
-        _bias_into_activation(self.stem_conv, self.stem_act, w3wrs.LAYOUTS[0])
-        _bias_into_activation(self.conv1, self.act1, w3wrs.LAYOUTS[1])
+        if batch > N_SLOTS // PERIOD:
+            raise ValueError(f"cifar10_w3wqg_batch gathers at most {N_SLOTS // PERIOD} images; got {batch}.")
+        _bias_into_activation(self.stem_conv, self.stem_act, w3wqg.LAYOUTS[0])
+        _bias_into_activation(self.conv1, self.act1, w3wqg.LAYOUTS[1])
         self.join_parts, self.split = HomCombineRealImag(), HomSplitRealImag()
         self.logits_axis = HomUnsqueeze(dim=-2)
         self.merge_batch = HomReshape((batch, N_CLASSES))
-        # BATCH periods, padded to a power of 2
-        length = PERIOD * 2 ** (batch - 1).bit_length()
-        self.repeat = HomRepeatSlots(length)
-        mask = torch.zeros(batch, length // PERIOD, PERIOD)
-        mask[torch.arange(batch), torch.arange(batch), :N_CLASSES] = 1
-        self.mask = HomConstMul(dims=(batch, length)).set_data(mask.reshape(batch, length))
+        # The constant holds W**b at all the ring's slots: a plaintext with w_j**b at some slots and zero at the
+        # others is not W**b
+        self.repeat = HomRepeatSlots(N_SLOTS)
+        self.place = HomConstMul(dims=(batch, N_SLOTS), with_modswitch=False, pt_scale=1).set_data(_powers(batch))
         self.gather = HomAxisSum(dim=0)
 
     def forward(self, x: HomValue) -> HomValue:
         halves = self.split(self.stem_conv(self.join_parts(x)))
         halves = self.act1(self.split(self.conv1(self.join_parts(self.stem_act(halves)))))
-        # the SlotsToCoefs returns layer 2's conv and layer 3's second read
-        y = self.slots_to_coefs(halves)
-        logits = self.head(self.logits_axis(self.boot3(self.boot2(y[0]) + y[1])))
-        return self.gather(self.mask(self.repeat(self.merge_batch(logits))))
+        v = self.bootstrap(self.slots_to_coefs(halves))
+        logits = self.head(self.logits_axis(self.square(v, self.conj(v))))
+        return self.gather(self.place(self.repeat(self.merge_batch(logits))))
 
 
-class Pipeline(w3wrs.Pipeline):
+class Pipeline(w3wqg.Pipeline):
     # Images per query, an even number: the server joins them in pairs
     BATCH = 100
 
@@ -102,7 +114,23 @@ class Pipeline(w3wrs.Pipeline):
         self._model = self._load_model()
         scale, shift = resnet20._normalization(self.pack_image)
         dims = (self.BATCH, scale.shape[-1])
+        # the result's slots are complex (see logits)
         return HomomorphicPipeline(
             client_pre=[HomConstMul(dims=dims).set_data(scale.repeat(self.BATCH, 1)),
                         HomConstAdd(dims=dims).set_data(shift.repeat(self.BATCH, 1))],
-            hom=self.build_graph(), client_post=[], input_shape=dims)
+            hom=self.build_graph(), client_post=[], input_shape=dims, as_complex=True)
+
+    @classmethod
+    def logits(cls, result):
+        """The images' logits [BATCH, N_CLASSES] from the query's decrypted result, a vector of N_SLOTS values.
+        With A_c[k, b] = w_(PERIOD k + c)**b, the result's slots of class c are A_c logits[:, c], and the columns of
+        A_c are orthogonal with norm sqrt(N_SLOTS / PERIOD): logits[:, c] = conj(A_c).T result_c PERIOD / N_SLOTS."""
+        mixed = torch.as_tensor(result).to(torch.complex128).reshape(N_SLOTS // PERIOD, PERIOD)
+        powers = _powers(cls.BATCH).reshape(cls.BATCH, N_SLOTS // PERIOD, PERIOD)
+        return (torch.einsum("bkc,kc->bc", powers.conj(), mixed).real * PERIOD / N_SLOTS)[:, :N_CLASSES]
+
+    def verify_results(self, actual, expected):
+        with torch.no_grad():
+            model = self._model(torch.stack([self.normalize(img) for img, _ in self._imgs])).argmax(-1)
+        predicted = self.logits(actual).argmax(-1)
+        assert torch.equal(predicted, model), f"FHE predicted {predicted.tolist()}, the torch model {model.tolist()}"
