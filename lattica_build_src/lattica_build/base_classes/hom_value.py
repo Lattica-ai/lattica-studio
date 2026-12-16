@@ -6,7 +6,7 @@ from typing import Any, Tuple, Union, Sequence, Optional
 import torch
 from decimal import Decimal
 TensorShape = Union[Tuple[int, ...], torch.Size, Sequence[int]]
-ConstValue  = Union[torch.Tensor, int]
+ConstValue  = Union[torch.Tensor, int, float, complex]
 
 # ===== TODO: use functions from pt_shape_utils.py after circular dependency is resolved
 def to_pos_axis(axis: int, shape: TensorShape) -> int:
@@ -42,6 +42,7 @@ class HomValue:
     custom_input_ref: str | None = None
     # Holds the number of slots the data is packed into
     n_slots: int | None = None
+    is_complex: bool = False
 
     def make_copy(self, **kwargs) -> 'HomValue':
         """Create a copy of this HomValue with optional modifications."""
@@ -54,6 +55,7 @@ class HomValue:
             'pt_scale': self.pt_scale,
             'custom_input_ref': self.custom_input_ref,
             'n_slots': self.n_slots,
+            'is_complex': self.is_complex,
         }
         new_attrs.update(kwargs)
         return HomValue(**new_attrs)
@@ -112,14 +114,15 @@ class HomValue:
 
 def _as_arithmetic_constant_tensor(value: ConstValue) -> torch.Tensor:
     try:
-        tensor = torch.as_tensor(value)
+        dtype = torch.complex128 if isinstance(value, complex) else None
+        tensor = torch.as_tensor(value, dtype=dtype)
     except (TypeError, ValueError, RuntimeError) as e:
         raise TypeError(
-            "HomValue arithmetic only supports numeric constants excluding bool and complex."
+            "HomValue arithmetic only supports numeric constants excluding bool."
         ) from e
 
-    if tensor.is_complex() or tensor.dtype == torch.bool:
-        raise TypeError("HomValue arithmetic only supports numeric constants excluding bool and complex.")
+    if tensor.dtype == torch.bool:
+        raise TypeError("HomValue arithmetic only supports numeric constants excluding bool.")
 
     return tensor
 
@@ -133,7 +136,7 @@ def _has_fractional_values(tensor: torch.Tensor) -> bool:
 
 def _negate_constant(value: ConstValue) -> torch.Tensor:
     tensor = _as_arithmetic_constant_tensor(value)
-    if tensor.is_floating_point():
+    if tensor.is_floating_point() or tensor.is_complex():
         return -tensor
     return -tensor.to(dtype=torch.int64)
 
@@ -167,7 +170,7 @@ def _auto_const_mul(x: HomValue, other: Any) -> HomValue:
         )
     )
 
-    if n_axis_broadcasted and not _has_fractional_values(tensor):
+    if n_axis_broadcasted and not tensor.is_complex() and not _has_fractional_values(tensor):
         op = HomConstMul(dims=const_shape, with_modswitch=False, pt_scale=1)
     else:
         op = HomConstMul(dims=const_shape)

@@ -1,4 +1,3 @@
-import importlib
 import itertools
 import json
 import pickle
@@ -143,10 +142,11 @@ def test_serialized_clear_execution_expands_to_ring_size():
 
 
 def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
-    """Expand feeds a MatMul whose data is one block of internal_n records."""
+    """Expand feeds a MatMul whose data is one block of internal_n records. Expand takes log2(8) = 3 levels and the
+    MatMul one, so the chain has 5 primes: the output keeps the last."""
     from lattica_build.operators.ml.h_mat_mul import HomMatMul
 
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 5,
                        pt_scale=2**30, num_special_primes=1, n_slots=8)
     db = torch.randn(1, params.internal_n, 8, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     matmul = HomMatMul(dims=tuple(db.shape), mul_axis=-1)
@@ -486,27 +486,14 @@ def test_clear_execution_does_not_trace():
 
 
 def test_mnist_composite_example_predicts_known_digits():
+    """The example's clear model on the MNIST test set."""
     from lattica_build.examples.advanced import mnist_fc
 
-    examples_data = (
-        Path(__file__).resolve().parents[1]
-        / "lattica_build/examples/advanced/data"
-    )
-    batch_path = examples_data / "mnist_test_batch.pt"
-    if not batch_path.exists():
-        raise SkipTest("MNIST test fixture is not available")
-
-    batch = torch.load(batch_path, weights_only=True, map_location="cpu")
-    images = batch["images"]
-    labels = batch["labels"]
-    sample_indices = torch.randperm(images.shape[0])[:mnist_fc.BATCH]
-    images = images[sample_indices]
-    labels = labels[sample_indices]
-
-    pipeline = mnist_fc.Pipeline()
-    predictions = pipeline.build_pipeline().forward_clear(images, hom_params=pipeline.build_params()).argmax(dim=-1)
+    images, labels = mnist_fc.load_test_set()
+    example = mnist_fc.Pipeline(batch_size=len(labels))
+    predictions = example.build_pipeline().forward_clear(images, hom_params=example.build_params()).argmax(dim=-1)
     accuracy = (predictions == labels).float().mean()
-    assert accuracy >= 0.95, f"clear MNIST accuracy was only {accuracy.item():.1%}"
+    assert accuracy >= 0.97, f"clear MNIST accuracy was only {accuracy.item():.2%}"
 
 
 def test_forward_clear_runs_a_built_artifact_without_serializing(tmp_path, monkeypatch):
@@ -518,7 +505,7 @@ def test_forward_clear_runs_a_built_artifact_without_serializing(tmp_path, monke
     example = mnist_fc.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    x = torch.rand(mnist_fc.INPUT_SHAPE) * 255
+    x = torch.rand(example.input_shape)
     expected = pipeline.forward_clear(x, hom_params=params)
 
     artifact = build(pipeline, params, tmp_path / "mnist.zip")
@@ -540,7 +527,7 @@ def test_forward_clear_uses_the_artifact_over_hom_params(tmp_path, monkeypatch):
     example = mnist_fc.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    x = torch.rand(mnist_fc.INPUT_SHAPE)
+    x = torch.rand(example.input_shape)
     expected = pipeline.forward_clear(x, hom_params=params)
     artifact = build(pipeline, params, tmp_path / "mnist.zip")
 
@@ -563,8 +550,7 @@ def test_bitonic_sort_composite_example_sorts_input():
     example.verify_results(result, expected)
 
 
-@pytest.mark.parametrize("module", ["resnet20", "cifar10_w3wqg"])
-def test_resnet_composite_example_matches_pretrained_model(module):
+def test_resnet_composite_example_matches_pretrained_model():
     from lattica_build.examples.advanced import resnet20
 
     examples_data = (
@@ -580,7 +566,7 @@ def test_resnet_composite_example_matches_pretrained_model(module):
 
     sample_index = random.Random(0).randrange(len(batch[b"labels"]))
     raw_image, _ = resnet20.Pipeline.load_cifar_sample(sample_index)
-    example = importlib.import_module(f"lattica_build.examples.advanced.{module}").Pipeline()
+    example = resnet20.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
     reference_model = example._model
@@ -602,6 +588,20 @@ def test_resnet_composite_example_matches_pretrained_model(module):
         f"clear ResNet predicted {predicted_class} for CIFAR sample "
         f"{sample_index}, expected pretrained-model class {expected_class}"
     )
+
+
+def test_cifar10_w3wqg_gives_its_torch_models_logits():
+    """cifar10_w3wqg on a test image: its clear logits are its torch model's, with zero imaginary parts."""
+    from lattica_build.examples.advanced import cifar10_w3wqg
+
+    example = cifar10_w3wqg.Pipeline()
+    pipeline = example.build_pipeline()
+    image, _ = example.load_cifar_sample(0)
+    logits = pipeline.forward_clear(example.pack_image(image), hom_params=example.build_params())
+    with torch.no_grad():
+        expected = example._model(example.normalize(image)[None])[0]
+    torch.testing.assert_close(logits.real, expected)
+    assert torch.all(logits.imag == 0)
 
 
 @pytest.mark.parametrize("batch", [(), (2,), (4, 2)])
@@ -835,12 +835,47 @@ def test_nj_ops_on_a_batch_give_each_entry_its_own_output(op_name):
         lead = 0
     batch = maps.movedim(0, lead)
     out = op(batch)
-    inferred = op.infer_output_shape(HomValue(tensor_shape=tuple(batch.shape), n_axis=batch.dim() - 1),
-                                     internal_n=ring)
+    inferred = op.infer_output_shape(HomValue(tensor_shape=tuple(batch.shape), n_axis=batch.dim() - 1,
+                                              is_complex=batch.is_complex()), internal_n=ring)
     assert tuple(inferred.tensor_shape) == tuple(out.shape) and inferred.n_axis == out.dim() - 1
     n_out_lead = out.dim() - 2
     for entry in range(3):
         torch.testing.assert_close(out.select(n_out_lead, entry), op(maps[entry]))
+
+
+@pytest.mark.parametrize("tails, s1_levels, match", [
+    ([{"kind": "conv", "stride": 1}], (7, 0), "s1_levels must be positive ints"),
+    ([{"kind": "Conv", "stride": 1}], (4, 3), "kind must be 'conv' or 'scale'"),
+    ([{"kind": "conv"}], (4, 3), "positive int stride"),
+], ids=["empty level", "unknown kind", "no stride"])
+def test_fused_slots_to_coefs_refuses_levels_and_tails_it_cannot_run(tails, s1_levels, match):
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+
+    with pytest.raises(ValueError, match=match):
+        HomFusedSlotsToCoefs(tails, s1_levels, "natural", 2 ** 28, 1)
+
+
+def test_fused_slots_to_coefs_maps_hold_at_least_two_slices():
+    """A padded map's two halves are whole slices: a tail of one channel at one phase outputs a map of two slices,
+    128 slots, and an input map of one slice is refused. A conv tail without its bias is refused, and so are S1
+    levels that do not sum to the stages of a slice, and a layout whose phases are not a power of two."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import NjLayout
+
+    op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (7,), "natural", 2 ** 28, 1)
+    op.set_data(torch.zeros(1, 2, 3, 3), torch.zeros(1))
+    assert op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096).tensor_shape == (128,)
+    with pytest.raises(ValueError, match="at least two slices"):
+        op.infer_output_shape(HomValue(tensor_shape=(128,)), internal_n=4096)
+    op.set_data(torch.zeros(1, 2, 3, 3))
+    with pytest.raises(ValueError, match="the tails take 2 tensors"):
+        op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
+    short = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (4, 2), "natural", 2 ** 28, 1)
+    short.set_data(torch.zeros(1, 2, 3, 3), torch.zeros(1))
+    with pytest.raises(ValueError, match="s1_levels must sum to log2 of the 128 values"):
+        short.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
+    with pytest.raises(ValueError, match="power of two"):
+        NjLayout(1, 3)
 
 
 def test_fused_slots_to_coefs_clear_takes_fewer_channels_than_the_map_holds():
@@ -943,3 +978,27 @@ def test_fused_bootstrap_clear_reads_a_dense_map_inside_its_slices(phases, strid
         read = packed[slice_index * size + coefficient.clamp(0, size - 1)]
         expected += weight[:, 0, dy + reach, dx + reach, None, None] * inside * read
     torch.testing.assert_close(out_layout.unpack(out.real), expected)
+
+
+def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
+    pipeline = HomomorphicPipeline(
+        hom=SequentialHomOp(Bootstrap(), HomCombineRealImag(), Bootstrap(), HomSplitRealImag(), Bootstrap()),
+        input_shape=(2, 32), n_axis=-1)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, num_special_primes=3, n_slots=32)
+    artifact = pipeline.serialize(params)
+    nodes = json.loads(artifact[0])['pipeline_sections']['hom']['child_ops']
+    assert [node['output']['is_complex'] for node in nodes] == [False, True, True, False, False]
+    x = torch.arange(64, dtype=torch.float64).reshape(2, 32) / 64
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), 2 * x)
+
+
+def test_combine_preserves_complex_inputs_in_trace_and_clear_execution():
+    pipeline = HomomorphicPipeline(hom=HomCombineRealImag(), input_shape=(2, 8), input_is_complex=True)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    artifact = pipeline.serialize(params)
+    assert json.loads(artifact[0])['pipeline_sections']['hom']['output']['is_complex']
+    real = torch.arange(16, dtype=torch.float64).reshape(2, 8)
+    x = real + .5j * real.flip(-1)
+    expected = x[0] + 1j * x[1]
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), expected)

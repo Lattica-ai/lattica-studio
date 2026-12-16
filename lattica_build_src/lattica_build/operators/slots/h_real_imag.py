@@ -24,6 +24,9 @@ class HomCombineRealImag(HomOp):
 
     OP_TYPE = HomOpType.CombineRealImag
 
+    def infer_output_is_complex(self, input: HomValue) -> bool:
+        return True
+
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         axis = _paired_axis(input.tensor_shape)
         if axis is None or axis == input.n_axis:
@@ -53,6 +56,9 @@ class HomSplitRealImag(HomOp):
     """
 
     OP_TYPE = HomOpType.SplitRealImag
+
+    def infer_output_is_complex(self, input: HomValue) -> bool:
+        return False
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         return infer_insert_axis_output_shape(input, 0, 2)

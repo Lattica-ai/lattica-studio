@@ -46,6 +46,10 @@ def conv_output_hw(image_hw, kernel_size, stride, padding, dilation):
 class HomConvBase(HomOp):
     """The geometry, clear execution and BatchNorm fold the convolution operators share."""
 
+    def _validate_parameters(self, *tensors):
+        if any(tensor is not None and torch.as_tensor(tensor).is_complex() for tensor in tensors):
+            raise ValueError(f"{type(self).__name__} weights and bias must be real")
+
     def _set_geometry(self, kernel_size, stride, padding, dilation, image_hw=None):
         """Store kernel_size, stride, padding, dilation and image_hw as 2-tuples of ints."""
         self.kernel_size = _normalize_tuple(kernel_size, 2, "kernel_size")
@@ -74,12 +78,13 @@ class HomConvBase(HomOp):
         if beta is None:
             beta = torch.zeros(mean.shape)
         scale = gamma / (var + eps) ** 0.5
-        delta = torch.as_tensor(delta, dtype=scale.dtype)
         return weight * (delta * scale).view(-1, 1, 1, 1), delta * (beta + (bias - mean) * scale)
 
     def _clear_conv2d(self, x, stride, padding, groups=1):
         data = self._require_clear_data()
-        weight, *bias = (t.to(x) for t in (data if isinstance(data, tuple) else (data,)))
+        tensors = data if isinstance(data, tuple) else (data,)
+        self._validate_parameters(*tensors)
+        weight, *bias = (t.to(x) for t in tensors)
         return functional.conv2d(x, weight, *bias, stride=stride, padding=padding,
                                  dilation=self.dilation, groups=groups)
 
@@ -109,6 +114,7 @@ class HomSlotConv(HomConvBase):
                                         rows_budget=None, op_scale_up=None)
 
     def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomSlotConv":
+        self._validate_parameters(weight, bias)
         name = type(self).__name__
         assert tuple(weight.shape) == self.kernel_shape, (
             f"{name} weight should be {self.kernel_shape}, got {tuple(weight.shape)}")
@@ -212,6 +218,7 @@ class HomConv(HomConvBase):
 
     def set_data(self, *data: torch.Tensor, **kwargs) -> "HomConv":
         """Set convolution weight (and optional bias) tensors with validation."""
+        self._validate_parameters(*data)
         if self.bias:
             assert len(data) == 2, "Conv define with bias=True, but data is missing"
             weight, bias = data

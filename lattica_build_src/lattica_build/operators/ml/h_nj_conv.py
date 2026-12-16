@@ -58,6 +58,10 @@ class NjLayout:
     slice_size: int | None = None   # None: 64 for a dense map at an odd phase count, else SLICE
 
     def __post_init__(self):
+        # A map's C p**2 slices fill whole ciphertexts, whose slot counts are powers of two.
+        if self.phases < 1 or self.phases & (self.phases - 1):
+            raise ValueError(f"NjLayout takes a power of two as its phases, a map side of {SUB} times one; got "
+                             f"{self.phases} phases")
         if self.slice_size is None:
             object.__setattr__(self, "slice_size", SUB * SUB if self.dense and self.phases % 2 else SLICE)
         # a padded sub-image with its zeros is SUB + pad rows of SUB + pad coefficients
@@ -77,8 +81,10 @@ class NjLayout:
     def fitting(cls, maps, pad: int = 1, dense: bool = False) -> list["NjLayout"]:
         """The layouts of maps that share one size, one per (channels, phases) in `maps`. Each fills the slots_shape
         of n slots, with n the smallest power of two for which every map's channels fit, so a map may hold more
-        channels than its entry asks for."""
+        channels than its entry asks for. A padded map's n is at least SLICE: its two halves are whole slices."""
         slots = max(cls(channels, phases, pad, dense).slots_shape[-1] for channels, phases in maps)
+        if not dense:
+            slots = max(slots, SLICE)
         slots = 1 << (slots - 1).bit_length()
         return [cls.of_size(slots if dense else 2 * slots, phases, pad, dense) for _, phases in maps]
 
