@@ -44,19 +44,22 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         target_output_scale: The tails' output scale: required with tails, None without.
         pad: The layouts' pad (NjLayout).
         dense, padded_tails: As HomFusedSlotsToCoefs's.
+        levels_after: The levels the graph uses on the output before the next bootstrap. The bootstrap keeps them:
+            its output holds that many primes more than q0.
     """
 
     OP_TYPE = HomOpType.FusedBootstrap
 
     def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int, phases: int,
                  target_output_scale: int | None = None, pad: int = 1, dense: bool = False,
-                 padded_tails: bool = False) -> None:
+                 padded_tails: bool = False, levels_after: int = 0) -> None:
         # EvalMod leaves the values in S1 order
         super().__init__(tails, s1_levels, "s1", target_output_scale, phases, pad, dense, padded_tails)
         if bool(tails) != (target_output_scale is not None):
             raise ValueError("HomFusedBootstrap takes a target_output_scale with tails and none without")
         self.activation_bound = activation_bound
         self.log_delta = log_delta
+        self.levels_after = levels_after
 
     def own_axes(self):
         return 1
@@ -82,11 +85,11 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
 
     def levels_after_eval_mod(self) -> int:
-        """The levels the bootstrap runs after EvalMod: the activation's and, with tails, one per S1 level and one for
-        the tails."""
+        """The levels after EvalMod up to the next bootstrap: the activation's, with tails one per S1 level and one for
+        the tails, and levels_after."""
         activation = self._data()[0]
         activation_levels = 2 if is_uniform_quartic(activation) else math.ceil(math.log2(activation.shape[-1]))
-        return activation_levels + (len(self.s1_levels) + 1 if self.tails else 0)
+        return activation_levels + (len(self.s1_levels) + 1 if self.tails else 0) + self.levels_after
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         if hom_params.slim_boot:

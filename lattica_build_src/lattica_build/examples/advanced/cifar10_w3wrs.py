@@ -149,6 +149,19 @@ def _head(model):
     return head
 
 
+def _stem(model):
+    """The stem's conv on pack_image's copies and its activation, and the activation's delta."""
+    layout = LAYOUTS[0]
+    weight, bias = _tail(model.convs[0], model.norms[0], model.relus, "stem", torch.ones(3, dtype=torch.float64))[1]
+    # on the image's x copies (pack_image), tap (dy, dx) of channel c is tap dy of copy 3 c + dx: a 3 x 1 kernel
+    on_copies = weight.new_zeros(layout.channels, 9, 3, 1)
+    for c, d in itertools.product(range(3), range(3)):
+        on_copies[:, 3 * c + d, :, 0] = weight[:, c, :, d]
+    conv = HomNjConv(on_copies.shape, (layout.height, layout.width), padding=(1, 0), bias=True,
+                     dense=layout.dense).set_data(on_copies, bias)
+    return conv, *_activation_op(model.relus, 0)
+
+
 class _Graph(HomOp):
     def __init__(self, model, s1_levels):
         super().__init__()
@@ -156,15 +169,8 @@ class _Graph(HomOp):
         # a bootstrap's input scale, q0 / 2**log_delta, where every conv before a bootstrap puts its output
         message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
         layout = LAYOUTS[0]
-        weight, bias = _tail(model.convs[0], model.norms[0], relus, "stem", torch.ones(3, dtype=torch.float64))[1]
-        # on the image's x copies (pack_image), tap (dy, dx) of channel c is tap dy of copy 3 c + dx: a 3 x 1 kernel
-        on_copies = weight.new_zeros(layout.channels, 9, 3, 1)
-        for c, d in itertools.product(range(3), range(3)):
-            on_copies[:, 3 * c + d, :, 0] = weight[:, c, :, d]
         image_hw = (layout.height, layout.width)
-        self.stem_conv = HomNjConv(on_copies.shape, image_hw, padding=(1, 0), bias=True,
-                                   dense=layout.dense).set_data(on_copies, bias)
-        self.stem_act, delta = _activation_op(relus, 0)
+        self.stem_conv, self.stem_act, delta = _stem(model)
         weight, bias = _tail(model.convs[1], model.norms[1], relus, "L1", delta)[1]
         self.conv1 = HomNjConv(weight.shape, image_hw, stride=CONVS[1][1], padding=1, bias=True,
                                dense=layout.dense).set_data(weight, bias)
@@ -189,9 +195,10 @@ class Pipeline(resnet20.Pipeline):
     # S1 of 64-value slices: six stages
     S1_LEVELS = (3, 3)
     WEIGHTS = DATA / "cifar10_w3wrs.pt"
+    NET = Net
 
     def _load_model(self):
-        model = Net(self.RELUS).double()
+        model = self.NET(self.RELUS).double()
         model.load_state_dict(torch.load(self.WEIGHTS, map_location="cpu"))
         model.eval()
         return model

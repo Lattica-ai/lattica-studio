@@ -62,9 +62,11 @@ def _bias_into_activation(conv, activation, layout):
     activation.set_data(_chebyshev_shifted(activation.data, shift))
 
 
-class _Graph(w3wrs._Graph):
-    def __init__(self, model, s1_levels, batch):
-        super().__init__(model, s1_levels)
+class BatchOps:
+    """The batch ops of a graph with cifar10_w3wrs's stem and layer 1 (stem_conv, stem_act, conv1, act1): the joins
+    and splits of the image pairs, and the gathering of the logits."""
+
+    def add_batch_ops(self, batch):
         _bias_into_activation(self.stem_conv, self.stem_act, w3wrs.LAYOUTS[0])
         _bias_into_activation(self.conv1, self.act1, w3wrs.LAYOUTS[1])
         self.join_parts, self.split = HomCombineRealImag(), HomSplitRealImag()
@@ -78,13 +80,25 @@ class _Graph(w3wrs._Graph):
         self.mask = HomConstMul(dims=(batch, length)).set_data(mask.reshape(batch, length))
         self.gather = HomAxisSum(dim=0)
 
-    def forward(self, x: HomValue) -> HomValue:
+    def stem_and_layer1(self, x: HomValue) -> HomValue:
+        """The stem and layer 1 on the batch x, as two images per ciphertext until each activation splits them."""
         halves = self.split(self.stem_conv(self.join_parts(x)))
-        halves = self.act1(self.split(self.conv1(self.join_parts(self.stem_act(halves)))))
-        # the SlotsToCoefs returns layer 2's conv and layer 3's second read
-        y = self.slots_to_coefs(halves)
-        logits = self.head(self.logits_axis(self.boot3(self.boot2(y[0]) + y[1])))
+        return self.act1(self.split(self.conv1(self.join_parts(self.stem_act(halves)))))
+
+    def gather_logits(self, logits: HomValue) -> HomValue:
+        """Every image's logits in one ciphertext: image b's class c at slot PERIOD b + c."""
         return self.gather(self.mask(self.repeat(self.merge_batch(logits))))
+
+
+class _Graph(BatchOps, w3wrs._Graph):
+    def __init__(self, model, s1_levels, batch):
+        super().__init__(model, s1_levels)
+        self.add_batch_ops(batch)
+
+    def forward(self, x: HomValue) -> HomValue:
+        # the SlotsToCoefs returns layer 2's conv and layer 3's second read
+        y = self.slots_to_coefs(self.stem_and_layer1(x))
+        return self.gather_logits(self.head(self.logits_axis(self.boot3(self.boot2(y[0]) + y[1]))))
 
 
 class Pipeline(w3wrs.Pipeline):
