@@ -95,8 +95,7 @@ class HomSlotConv(HomConvBase):
 
     kernel_shape: (C_out, C_in / groups, kh, kw), the shape of torch's Conv2d weight. image_hw: (H, W) of the input.
     bias: a per-channel bias after the weight, added at every position of its channel. groups: as torch's Conv2d,
-    output channel c reads only the input channels of group c // (C_out / groups); the op plans only the rotations
-    between those channels.
+    output channel c reads only the input channels of group c // (C_out / groups).
     """
 
     def __init__(self, kernel_shape, image_hw,
@@ -115,11 +114,8 @@ class HomSlotConv(HomConvBase):
         if not isinstance(groups, int) or groups < 1 or self.out_channels % groups:
             raise ValueError(f"groups must be a positive int that divides C_out = {self.out_channels}; got {groups!r}")
         self.groups = groups
-
-    @property
-    def in_channels(self) -> int:
-        """The input map's channels: kernel_shape holds those of one group."""
-        return self.kernel_shape[1] * self.groups
+        # kernel_shape holds the input channels of one group
+        self.in_channels = self.kernel_shape[1] * groups
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         return infer_optional_modswitch(hom_params, input, with_modswitch=self.with_modswitch,
