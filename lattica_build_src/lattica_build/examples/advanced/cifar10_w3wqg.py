@@ -89,8 +89,7 @@ def _head(model):
 
 
 class _Graph(HomOp):
-    def __init__(self, model, s1_levels, levels_after=2):
-        """levels_after: the levels after bootstrap 2's tails, two for the square and the head."""
+    def __init__(self, model, s1_levels):
         super().__init__()
         relus = model.relus
         message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
@@ -109,9 +108,10 @@ class _Graph(HomOp):
         weight, bias = HomConvBase._fold_batch_norm(conv.weight.detach(), None, norm.running_mean, norm.running_var,
                                                     norm.weight.detach(), norm.bias.detach(), norm.eps,
                                                     torch.ones(CONVS[3][0], dtype=torch.float64))
+        # two levels after the tails: the square and the head
         self.boot2 = HomFusedBootstrap([{"kind": "conv", "stride": conv.stride[0], "s1_basis": True}], s1_levels,
                                        relus.s_max, relus.log_delta, LAYOUTS[2].phases, message_scale, dense=True,
-                                       levels_after=levels_after).set_data(
+                                       levels_after=2).set_data(
             coefs, weight / delta[None, :, None, None] * SHRINK, bias * SHRINK)
         self.conj = HomConj()
         self.square = HomMul()

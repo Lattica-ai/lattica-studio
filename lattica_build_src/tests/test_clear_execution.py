@@ -632,6 +632,23 @@ def test_cifar10_w3wrs_batch_gathers_each_images_logits():
     assert torch.all(out[:, 10:] == 0)
 
 
+def test_cifar10_w3wqg_batch_logits_are_each_images_alone():
+    """cifar10_w3wqg_batch on 4 images: Pipeline.logits reads, from its one output, the logits cifar10_w3wqg gives
+    each image alone."""
+    from lattica_build.examples.advanced import cifar10_w3wqg, cifar10_w3wqg_batch, resnet20
+
+    class Batch(cifar10_w3wqg_batch.Pipeline):
+        BATCH = 4
+
+    images = [resnet20.Pipeline.load_cifar_sample(i)[0] for i in range(4)]
+    batch, single = Batch(), cifar10_w3wqg.Pipeline()
+    out = batch.build_pipeline().forward_clear(torch.stack([batch.pack_image(x) for x in images]),
+                                               hom_params=batch.build_params())
+    pipeline, params = single.build_pipeline(), single.build_params()
+    alone = torch.stack([pipeline.forward_clear(single.pack_image(x), hom_params=params) for x in images])
+    torch.testing.assert_close(Batch.logits(out), alone.real)
+
+
 @pytest.mark.parametrize("batch", [(), (2,), (4, 2)])
 def test_mux_conv_output_shape_keeps_a_batch(batch):
     """Axes before the slots are a batch of maps, one ciphertext each: they pass through."""

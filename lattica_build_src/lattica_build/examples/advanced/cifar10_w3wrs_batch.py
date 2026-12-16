@@ -72,13 +72,18 @@ class BatchOps:
         self.join_parts, self.split = HomCombineRealImag(), HomSplitRealImag()
         self.logits_axis = HomUnsqueeze(dim=-2)
         self.merge_batch = HomReshape((batch, N_CLASSES))
+        self.add_placing(batch)
+        self.gather = HomAxisSum(dim=0)
+
+    def add_placing(self, batch):
+        """The ops that give each image's logits their own place in the result, before the sum over the images:
+        the period repeated over the result's slots, and a mask that keeps image b's copy."""
         # BATCH periods, padded to a power of 2
         length = PERIOD * 2 ** (batch - 1).bit_length()
         self.repeat = HomRepeatSlots(length)
         mask = torch.zeros(batch, length // PERIOD, PERIOD)
         mask[torch.arange(batch), torch.arange(batch), :N_CLASSES] = 1
-        self.mask = HomConstMul(dims=(batch, length)).set_data(mask.reshape(batch, length))
-        self.gather = HomAxisSum(dim=0)
+        self.place = HomConstMul(dims=(batch, length)).set_data(mask.reshape(batch, length))
 
     def stem_and_layer1(self, x: HomValue) -> HomValue:
         """The stem and layer 1 on the batch x, as two images per ciphertext until each activation splits them."""
@@ -86,8 +91,8 @@ class BatchOps:
         return self.act1(self.split(self.conv1(self.join_parts(self.stem_act(halves)))))
 
     def gather_logits(self, logits: HomValue) -> HomValue:
-        """Every image's logits in one ciphertext: image b's class c at slot PERIOD b + c."""
-        return self.gather(self.mask(self.repeat(self.merge_batch(logits))))
+        """Every image's logits in one ciphertext, each at the place add_placing's ops give it."""
+        return self.gather(self.place(self.repeat(self.merge_batch(logits))))
 
 
 class _Graph(BatchOps, w3wrs._Graph):
