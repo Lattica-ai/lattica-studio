@@ -35,8 +35,6 @@ PT_SCALE = 2 ** 26
 # word, so the chain gets 4 StC primes. The input has the same 7 levels: the first conv, its ReLU (4), S1 in one level
 # and the convolutions.
 Q_LIST_PRECISION = ((52, 26),)
-# 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
-N_SPECIAL_PRIMES = 5
 # The maps of layers 1 and 3 (32 x 32 and 8 x 8), where the first conv and the head pack their values. Layer 1's is
 # dense, half the values of a padded one: its 3 x 3 convolutions read, past a row's end, a pixel of another row in
 # place of a zero. The graph runs on the transposed image with transposed kernels, which gives the same logits and
@@ -250,8 +248,7 @@ class Pipeline(PipelineWrapper):
         return pipeline
 
     def build_params(self):
-        return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024,
-                         num_special_primes=N_SPECIAL_PRIMES, n_slots=N // 2,
+        return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024, n_slots=N // 2,
                          boot_precision="nj", input_holds_stc_rows=True)
 
     @staticmethod

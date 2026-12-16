@@ -365,8 +365,8 @@ class HomomorphicPipeline:
             slot_counts, fused_levels, complex_slots = self._bootstrap_slot_counts(hom_params)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
                 hom_params.slim_boot, slot_counts, n=hom_params.n,
-                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()), precision=hom_params.boot_precision,
-                fused_levels=fused_levels,
+                hybrid=hom_params.decomposition_type == DecompositionType.HYBRID,
+                precision=hom_params.boot_precision, fused_levels=fused_levels,
                 pipeline_primes=sum(len(row) for row in hom_params.full_q_list_precision),
                 stc_primes=hom_params.boot_stc_primes, complex_slots=complex_slots)
         hom_params.mod_chain = ModulusChain(hom_params)
