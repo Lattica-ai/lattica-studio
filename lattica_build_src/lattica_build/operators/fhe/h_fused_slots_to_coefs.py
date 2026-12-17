@@ -66,9 +66,9 @@ class HomFusedSlotsToCoefs(HomOp):
     Input: the values of a map in NjLayout at p = `phases` phases, padded or dense, in input_order "natural" or "s1":
     a dense map's n_slots values in one ciphertext, (n_slots,); a padded map's 2 n_slots values in two ciphertexts
     when the ring has n_slots slots, (2, n_slots), else in one, (2 n_slots,). The values off the image positions are
-    ignored. The map has the channels that the values hold, a padded map at least two slices. data: per tail, in order, a conv's weight
-    [out_channels, in_channels, kernel, kernel] and bias [out_channels], or a scale's [channels]; a tail reads the
-    map's first channels.
+    ignored. The map has the channels that the values hold, a padded map at least two slices. data: per tail, in
+    order, a conv's weight [out_channels, in_channels, kernel, kernel] and bias [out_channels], or a scale's
+    [channels]; a tail reads the map's first channels.
     Output: per tail, its map in the layout the tails read, at p / stride phases (a scale's: at p), coefficient-encoded
     as a value of n_out slots. A padded map has 2 n_out values: in the clear, x + i y with x the first n_out values
     and y the others (natural order), zero off the image positions (the ciphertext holds other values there, which
