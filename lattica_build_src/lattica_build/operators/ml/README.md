@@ -13,6 +13,7 @@ This folder contains model-oriented operators used to build encrypted inference 
 | `HomBatchNorm` | composite op (`const_mul` + `const_add`) |
 | `HomConvBnFused` | pre-fuses Conv+BatchNorm tensors, then runs one conv op |
 | `HomMuxConv` | convolution on the multiplexed packing (`OP_TYPE = HomOpType.MuxConv`) |
+| `HomMuxConvBnFused` | `HomMuxConv` with a BatchNorm folded into its weight and bias in `set_data` |
 | `HomNjConv` | convolution between two maps in `NjLayout`, in the slot domain (`OP_TYPE = HomOpType.NjConv`) |
 
 ## Base vs composite in this folder
