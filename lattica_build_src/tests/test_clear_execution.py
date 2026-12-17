@@ -34,8 +34,8 @@ from lattica_build.operators.shape.h_squeeze import HomSqueeze
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
 from lattica_build.operators.slots.h_conj import HomConj
 from lattica_build.operators.slots.h_expand import HomExpand
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
-from lattica_build.operators.slots.h_repeat_slots import HomRepeatSlots
 from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
@@ -131,20 +131,38 @@ def test_expand_clear_takes_a_padded_slot_axis(axis):
     torch.testing.assert_close(result, expected.T if axis == 1 else expected)
 
 
-def test_repeat_slots_clear_repeats_the_padded_period():
+def test_periodic_extend_clear_repeats_the_padded_period():
     """3 values in a period of 4, repeated to 8: the period's zero padding repeats with the values."""
     x = torch.tensor([2., 3., 5.])
-    result, _ = _slot_op_clear(HomRepeatSlots(8), x, 4)
+    result, _ = _slot_op_clear(HomPeriodicExtend(8), x, 4)
     torch.testing.assert_close(result, torch.tensor([2., 3., 5., 0., 2., 3., 5., 0.]))
 
 
-def test_repeat_slots_mask_and_sum_gather_rows_into_one_slot_axis():
+def test_periodic_extend_without_a_length_fills_the_ring():
+    """The same op fills the n/2 slots of each ring it is built for."""
+    x = torch.arange(4.)
+    pipeline = HomomorphicPipeline(hom=HomPeriodicExtend(), input_shape=(4,))
+    for n in (256, 512):
+        params = HomParams(n=n, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
+        torch.testing.assert_close(pipeline.forward_clear(x, artifact=pipeline.serialize(params)), x.repeat(n // 8))
+
+
+@pytest.mark.parametrize('length', [0, 6, 256])
+def test_periodic_extend_rejects_a_length(length):
+    """No values at all, not a multiple of n_slots, or more than the ring's 128 slots."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
+    with pytest.raises(ValueError, match=f"positive multiple of n_slots, at most internal_n=128: got 3 values and "
+                                         f"length {length}"):
+        HomomorphicPipeline(hom=HomPeriodicExtend(length), input_shape=(3,)).serialize(params)
+
+
+def test_periodic_extend_mask_and_sum_gather_rows_into_one_slot_axis():
     """4 rows of 3 values in a period of 4, repeated to 16 slots: the mask keeps row b's copy at slots
     [4 b, 4 b + 3), and the sum over the rows puts the rows side by side."""
     x = torch.arange(12.).reshape(4, 3)
     mask = torch.zeros(4, 4, 4)
     mask[range(4), range(4), :3] = 1
-    gather = SequentialHomOp(HomRepeatSlots(16), HomConstMul(dims=(4, 16)).set_data(mask.reshape(4, 16)),
+    gather = SequentialHomOp(HomPeriodicExtend(16), HomConstMul(dims=(4, 16)).set_data(mask.reshape(4, 16)),
                              HomAxisSum(dim=0))
     params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
                        pt_scale=2**30, num_special_primes=1, n_slots=4)
