@@ -55,20 +55,10 @@ Per operator:
   and output `i` reads slot `i` only, so the outputs of the padding are dropped
   and the values axis has `L` entries. An `expand_axis` outside
   `[-(rank + 1), rank]` raises `ValueError`.
-- `HomPeriodicExtend` gives value `j` of a slot axis of `length` values the value
-  `j mod n_slots` of the input's period, its zero padding included, and keeps
-  the period. The input's slot axis holds `L <= n_slots` values and `length` is
-  a positive multiple of `n_slots`, at most `internal_n`, or tracing raises
-  `ValueError`. Left out, `length` is all the slots of the section's ring. The
-  ciphertext already repeats the period over the ring, so the op costs nothing:
-  no key switch, no level.
-  In `client_pre` and `client_post` the input is a clear tensor with no slot
-  axis and no padding: the client repeats axis `dim` to `length` values, a
-  positive multiple of the axis's size. `dim` is required there, and not allowed in
-  `hom`, which always repeats the slot axis. A `client_pre` repeat makes the
-  input longer, so the pipeline's `n_slots` must be at least `length`. With a
-  ring switch the client's ring is the small one: a longer repeat goes in `hom`,
-  after the switch.
+- `HomPeriodicExtend` repeats the input's period, its zero padding included, up
+  to `length` values: a multiple of `n_slots`, by default the whole ring. The
+  ciphertext already repeats the period, so it costs no key switch and no level.
+  In a client section, the client repeats axis `dim` of the clear values instead.
 - `HomRunningSum` along `cumsum_axis`, when it is not the slot axis, is a
   cumulative sum. Along the slot axis, each period of `n_slots` slots is `k`
   rows of `n_slots / k` columns (`k` defaults to `n_slots`), and the sum runs
