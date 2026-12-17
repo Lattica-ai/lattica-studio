@@ -808,6 +808,29 @@ def test_nj_conv_refuses_two_ciphertexts_for_a_map_that_one_holds():
         op.infer_output_shape(HomValue(tensor_shape=(512,)), internal_n=4096)
 
 
+def test_nj_ops_refuse_an_input_shorter_than_its_slot_period():
+    """The trace lays the map out on the input's length, the backend on the ciphertext's slots: they must agree."""
+    from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import HomNjConv
+
+    tails = [{"kind": "scale"}]
+    for op, is_complex in ((HomNjConv((16, 1, 3, 3), (16, 16), padding=1), False),
+                           (HomFusedSlotsToCoefs(tails, (7,), "natural", 2 ** 28, 1), False),
+                           (HomFusedBootstrap(tails, (7,), 1.0, 3, 1, 2 ** 28), True)):
+        with pytest.raises(ValueError, match="fills its slot period; got 512 values in a period of 1024"):
+            op.infer_output_shape(HomValue(tensor_shape=(512,), n_slots=1024, is_complex=is_complex), internal_n=4096)
+
+
+def test_fused_slots_to_coefs_refuses_a_coefficient_encoded_map():
+    """Two stacked fused outputs have the shape of its full-slot input."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+
+    op = HomFusedSlotsToCoefs([{"kind": "scale"}], (7,), "natural", 2 ** 28, 1).set_data(torch.ones(1))
+    with pytest.raises(ValueError, match="not a coefficient-encoded map"):
+        op.infer_output_shape(HomValue(tensor_shape=(2, 512), n_slots=512, is_complex=True), internal_n=512)
+
+
 @pytest.mark.parametrize("input_order", ["natural", "s1"])
 @pytest.mark.parametrize("kernel, phases, pad", [(3, 2, 1), (5, 2, 1), (5, 1, 2)])
 def test_fused_slots_to_coefs_clear_gives_each_tail_coefficient_encoded(input_order, kernel, phases, pad):

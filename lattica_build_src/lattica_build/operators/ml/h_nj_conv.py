@@ -21,6 +21,14 @@ def bit_reverse_slices(values: torch.Tensor) -> torch.Tensor:
     return values.reshape(*values.shape[:-1], -1, SLICE)[..., BITREV].reshape(values.shape)
 
 
+def check_fills_slot_period(name: str, input: HomValue) -> None:
+    """Raises if the input's last axis is shorter than its slot period: the ciphertext then holds zeros in the period's
+    other slots, while the op lays its maps out as if the axis repeated."""
+    if input.n_slots is not None and input.n_slots != input.tensor_shape[-1]:
+        raise ValueError(f"{name} takes an input that fills its slot period; got {input.tensor_shape[-1]} values in a "
+                         f"period of {input.n_slots} slots")
+
+
 @dataclass(frozen=True)
 class NjLayout:
     """A (C, 8 p, 8 p) map as C p**2 slices of SLICE values, p = phases. Slice (c p + a) p + b holds the sub-image
@@ -151,6 +159,7 @@ class HomNjConv(HomSlotConv):
         return source, source.conv_output(self.out_channels, self.output_hw, n_slots)
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
+        check_fills_slot_period("HomNjConv", input)
         n_slots = input.tensor_shape[-1]
         if input.tensor_shape != (n_slots,):
             raise ValueError(f"HomNjConv takes the ciphertext that holds its input map as (n_slots,); got "
