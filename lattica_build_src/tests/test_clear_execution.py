@@ -728,20 +728,22 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
 
 
-@pytest.mark.parametrize("out_channels, kernel, stride, padding, pad, n_slots, shape, groups", [
-    (4, (3, 3), 1, 1, 1, 1024, (2, 1024), 1),      # the output map takes two ciphertexts
-    (4, (5, 5), 1, 2, 2, 1024, (2, 1024), 1),      # a 5 x 5 kernel, on a layout with two zeros per row
-    (3, (3, 3), 1, 1, 1, 1024, (2, 1024), 1),      # fewer channels than the output map holds: the others are zero
-    (2, (3, 3), 1, 1, 1, 1024, (1024,), 1),        # the conv's channels fit the input's slots: one ciphertext
-    (4, (3, 3), 1, 1, 1, 2048, (2048,), 1),        # the input at the map's size: one ciphertext
-    (8, (3, 3), 2, 1, 1, 1024, (1024,), 1),        # stride 2, to half the resolution
-    (4, (5, 3), 1, (2, 1), 1, 2048, (2048,), 1),   # a rectangular kernel
-    (4, (3, 3), 1, 1, 1, 1024, (2, 1024), 2),      # two groups, each from 1 channel to 2
-    (2, (3, 3), 1, 1, 1, 1024, (1024,), 2),        # depthwise
+@pytest.mark.parametrize("out_channels, kernel, stride, padding, pad, n_slots, shape, dense, groups", [
+    (4, (3, 3), 1, 1, 1, 1024, (2, 1024), False, 1),     # the output map takes two ciphertexts
+    (4, (5, 5), 1, 2, 2, 1024, (2, 1024), False, 1),     # a 5 x 5 kernel, on a layout with two zeros per row
+    (3, (3, 3), 1, 1, 1, 1024, (2, 1024), False, 1),     # fewer channels than the output map holds: the others are zero
+    (2, (3, 3), 1, 1, 1, 1024, (1024,), False, 1),       # the conv's channels fit the input's slots: one ciphertext
+    (4, (3, 3), 1, 1, 1, 2048, (2048,), False, 1),       # the input at the map's size: one ciphertext
+    (8, (3, 3), 2, 1, 1, 1024, (1024,), False, 1),       # stride 2, to half the resolution
+    (4, (5, 3), 1, (2, 1), 1, 2048, (2048,), False, 1),  # a rectangular kernel
+    (4, (3, 3), 1, 1, 1, 1024, (1024,), True, 1),        # dense maps: the output map fills one ciphertext
+    (3, (5, 5), 1, 2, 1, 1024, (1024,), True, 1),        # dense maps, a 5 x 5 kernel and an unused channel
+    (4, (3, 3), 1, 1, 1, 1024, (2, 1024), False, 2),     # two groups, each from 1 channel to 2
+    (2, (3, 3), 1, 1, 1, 1024, (1024,), False, 2),       # depthwise
 ], ids=["two ciphertexts", "5 x 5", "unused channel", "fits the input's slots", "input at the map's size", "stride 2",
-        "rectangular kernel", "two groups", "depthwise"])
+        "rectangular kernel", "dense", "dense 5 x 5", "two groups", "depthwise"])
 def test_nj_conv_clear_gives_torchs_conv_in_the_output_layout(out_channels, kernel, stride, padding, pad, n_slots,
-                                                              shape, groups):
+                                                              shape, dense, groups):
     """HomNjConv on a ciphertext whose first values hold a map in NjLayout gives torch's conv2d as the output map's
     values, in ciphertexts of the input's slot count. The map's channels beyond the conv's are zero."""
     from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
@@ -750,15 +752,16 @@ def test_nj_conv_clear_gives_torchs_conv_in_the_output_layout(out_channels, kern
     maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64)
     weight = torch.rand(out_channels, 2 // groups, *kernel, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(out_channels, generator=generator, dtype=torch.float64)
+    source = NjLayout(2, 2, pad, dense)
     values = torch.zeros(n_slots, dtype=torch.float64)
-    values[:1024] = NjLayout(2, 2, pad).pack(maps)
-    op = HomNjConv(weight.shape, (16, 16), stride=stride, padding=padding, bias=True, pad=pad,
+    values[:source.size] = source.pack(maps)
+    op = HomNjConv(weight.shape, (16, 16), stride=stride, padding=padding, bias=True, pad=pad, dense=dense,
                    groups=groups).set_data(weight, bias)
     out = op(values)
     assert out.shape == shape
     assert op.infer_output_shape(HomValue(tensor_shape=(n_slots,)), internal_n=min(n_slots, 2048)).tensor_shape == shape
     expected = torch.nn.functional.conv2d(maps[None], weight, bias, stride=stride, padding=padding, groups=groups)[0]
-    layout = NjLayout.of_size(out.numel(), expected.shape[-1] // 8, pad)
+    layout = NjLayout.of_size(out.numel(), expected.shape[-1] // 8, pad, dense)
     torch.testing.assert_close(layout.unpack(out.reshape(-1))[:out_channels], expected)
     assert torch.all(out.reshape(-1) == layout.pack(expected))
 
@@ -915,6 +918,45 @@ def test_fused_bootstrap_clear_runs_the_activation_on_evalmods_sine():
     for tails, scale in (([], 2 ** 28), ([{"kind": "conv", "stride": 2}], None)):
         with pytest.raises(ValueError, match="target_output_scale with tails"):
             HomFusedBootstrap(tails, (4, 3), bound, log_delta, 2, scale)
+
+
+@pytest.mark.parametrize("kernel", [3, 5, 7])
+def test_fused_bootstrap_clear_reads_a_dense_map_inside_its_slices(kernel):
+    """A dense map with junk in the guard. A stride-1 conv tail reads, for each kernel tap, the coefficient at the
+    tap's row and column offsets inside the slice of the tap's phases, and zero outside the slice. With padded_tails,
+    a stride-2 conv tail is torch's zero-padded conv2d, in the padded layout."""
+    from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+    from lattica_build.operators.ml.h_nj_conv import SLICE, SUB, NjLayout
+
+    generator = torch.Generator().manual_seed(0)
+    layout, bound, log_delta = NjLayout(1, 4, dense=True), 1.5, 3
+    maps = torch.rand(1, 32, 32, generator=generator, dtype=torch.float64) * 2 - 1
+    values = layout.pack(maps)
+    coefficient_encoded = torch.complex(values, torch.rand(values.shape, generator=generator, dtype=torch.float64))
+    activation = torch.tensor([[0., 1.]], dtype=torch.float64)                       # t
+    activated = 8 * torch.sin(2 * torch.pi * maps / 8) / (2 * torch.pi) / bound
+    weight = torch.rand(2, 1, kernel, kernel, generator=generator, dtype=torch.float64) - 0.5
+    bias = torch.rand(2, generator=generator, dtype=torch.float64)
+    reach = kernel // 2
+
+    out = HomFusedBootstrap([{"kind": "conv", "stride": 1}], (4, 3), bound, log_delta, 4, 2 ** 28,
+                            dense=True).set_data(activation, weight[:1], bias[:1])(coefficient_encoded)
+    assert torch.all(out.imag == 0)
+    y, x = torch.meshgrid(torch.arange(32), torch.arange(32), indexing="ij")
+    packed = layout.pack(activated)
+    expected = torch.full((32, 32), bias[0].item(), dtype=torch.float64)
+    for dy, dx in itertools.product(range(-reach, reach + 1), repeat=2):
+        slice_index = ((y + dy) % 2) * 4 + (x + dx) % 4
+        coefficient = ((y + dy) // 2) * SUB + (x + dx) // 4
+        inside = (coefficient >= 0) & (coefficient < SLICE)
+        read = packed[slice_index * SLICE + coefficient.clamp(0, SLICE - 1)]
+        expected += weight[0, 0, dy + reach, dx + reach] * inside * read
+    torch.testing.assert_close(layout.unpack(out.real)[0], expected)
+
+    out = HomFusedBootstrap([{"kind": "conv", "stride": 2}], (4, 3), bound, log_delta, 4, 2 ** 28, dense=True,
+                            padded_tails=True).set_data(activation, weight, bias)(coefficient_encoded)
+    expected = torch.nn.functional.conv2d(activated[None], weight, bias, stride=2, padding=reach)[0]
+    torch.testing.assert_close(NjLayout(2, 2).unpack(torch.cat((out.real, out.imag))), expected)
 
 
 def test_real_imag_slot_types_select_each_bootstrap_from_its_input():

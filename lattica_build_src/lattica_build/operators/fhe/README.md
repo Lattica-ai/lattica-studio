@@ -19,7 +19,9 @@ This folder contains FHE lifecycle operators that change ciphertext state (level
 - `HomRingSwitch` changes packing/ring context and refreshes level state.
 - `HomFusedBootstrap` runs a per-channel activation after EvalMod, then `HomFusedSlotsToCoefs`'s tails: convolutions
   or per-channel scales of the activation's map, each output coefficient-encoded for the next bootstrap. The
-  activation's coefficients take EvalMod's output, a sine of the value, so they hold the inverse sine.
+  activation's coefficients take EvalMod's output, a sine of the value, so they hold the inverse sine. On a dense
+  `NjLayout` map the bootstrap keeps the slots' real parts, and a convolution tail reads past a row's end into the
+  next row of the slice's sub-image; with `padded_tails` the tails read the map in the padded layout instead.
 
 ## Shape and scale notes
 

@@ -10,7 +10,7 @@ from lattica_build.operators.ml.h_conv import HomSlotConv
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 SLICE = 128        # values per slice
-SUB = 8            # a slice holds an SUB x SUB sub-image
+SUB = 8            # pixels in a row of a slice's sub-image
 # BITREV[k]: k with its log2(SLICE) bits reversed
 BITREV = torch.tensor([int(f"{k:0{SLICE.bit_length() - 1}b}"[::-1], 2) for k in range(SLICE)])
 
@@ -23,11 +23,20 @@ def bit_reverse_slices(values: torch.Tensor) -> torch.Tensor:
 
 @dataclass(frozen=True)
 class NjLayout:
-    """A (C, 8 p, 8 p) map as C p**2 slices of SLICE values, p = phases. Slice (c p + a) p + b holds the sub-image
-    X[c, p i + a, p j + b] (i, j < 8) at coefficient i * row + j, row = 8 + pad, and zeros at the other coefficients:
-    pad zeros after each row of 8, then a zero tail of at least pad rows. A convolution whose kernel reaches r pixels
-    from its center reads a sub-image ceil(r / p) rows and columns beyond its edges. When that is at most pad, the
-    reads land on these zeros: the convolution's zero padding.
+    """A (C, 8 p, 8 p) map as slices of SLICE values, p = phases, padded or dense.
+
+    Padded: C p**2 slices. Slice (c p + a) p + b holds the sub-image X[c, p i + a, p j + b] (i, j < 8) at coefficient
+    i * row + j, row = 8 + pad, and zeros at the other coefficients: pad zeros after each row of 8, then a zero tail
+    of at least pad rows. A convolution whose kernel reaches r pixels from its center reads a sub-image ceil(r / p)
+    rows and columns beyond its edges. When that is at most pad, the reads land on these zeros: the convolution's
+    zero padding. The map's values fill a ciphertext's slots twice, as x + i y.
+
+    Dense (p even): C p**2 / 2 slices, with p / 2 phases along y. Slice (c p / 2 + a) p + b holds the sub-image
+    X[c, (p / 2) i + a, p j + b] (i < 16, j < 8) at coefficient 8 i + j: every coefficient is a pixel, the layout has
+    no zeros and pad does not apply, and the map's values fill the real parts of a ciphertext's slots. A
+    convolution's read k columns past a row's end lands on column k - 1 of the row p / 2 rows down, and a read k
+    columns before a row's start on column 8 p - k of the row p / 2 rows up; a read above or below the image is
+    zero.
 
     The values are in natural order: coefficient k of slice s at position s * SLICE + k. A bootstrap holds them in S1
     order, bit_reverse_slices of the natural order."""
@@ -35,49 +44,57 @@ class NjLayout:
     channels: int
     phases: int
     pad: int = 1
+    dense: bool = False
 
     def __post_init__(self):
         # A map's C p**2 slices fill whole ciphertexts, whose slot counts are powers of two.
         if self.phases < 1 or self.phases & (self.phases - 1):
             raise ValueError(f"NjLayout takes a power of two as its phases, a map side of {SUB} times one; got "
                              f"{self.phases} phases")
-        # a sub-image with its zeros is SUB + pad rows of SUB + pad coefficients
+        # a padded sub-image with its zeros is SUB + pad rows of SUB + pad coefficients
         if (SUB + self.pad) ** 2 > SLICE:
             raise ValueError(f"a slice of {SLICE} values holds a sub-image with at most "
                              f"{math.isqrt(SLICE) - SUB} zeros after each row; got pad {self.pad}")
 
     @classmethod
-    def of_size(cls, size: int, phases: int, pad: int = 1) -> "NjLayout":
-        """The layout at `phases` phases of the channels that `size` values hold."""
-        channels, rest = divmod(size, cls(1, phases, pad).size)
+    def of_size(cls, size: int, phases: int, pad: int = 1, dense: bool = False) -> "NjLayout":
+        """The layout, padded or dense, at `phases` phases of the channels that `size` values hold."""
+        channels, rest = divmod(size, cls(1, phases, pad, dense).size)
         if rest or not channels:
             raise ValueError(f"{size} values do not hold whole channels at {phases} phases")
-        return cls(channels, phases, pad)
+        return cls(channels, phases, pad, dense)
 
     @classmethod
-    def fitting(cls, maps, pad: int = 1) -> list["NjLayout"]:
-        """The layouts of maps that share one size, one per (channels, phases) in `maps`. Each has 2 n values, with n
-        the smallest power of two for which every map's channels fit, so a map may hold more channels than its
-        entry asks for. n is at least SLICE: a map's two halves are whole slices."""
-        slots = max(SLICE, *(cls(channels, phases, pad).size // 2 for channels, phases in maps))
+    def fitting(cls, maps, pad: int = 1, dense: bool = False) -> list["NjLayout"]:
+        """The layouts of maps that share one size, one per (channels, phases) in `maps`. Each fills the slots_shape
+        of n slots, with n the smallest power of two for which every map's channels fit, so a map may hold more
+        channels than its entry asks for. A padded map's n is at least SLICE: its two halves are whole slices."""
+        slots = max(cls(channels, phases, pad, dense).slots_shape[-1] for channels, phases in maps)
+        if not dense:
+            slots = max(slots, SLICE)
         slots = 1 << (slots - 1).bit_length()
-        return [cls.of_size(2 * slots, phases, pad) for _, phases in maps]
+        return [cls.of_size(slots if dense else 2 * slots, phases, pad, dense) for _, phases in maps]
 
     @classmethod
-    def of_map(cls, channels: int, height: int, width: int, pad: int = 1) -> "NjLayout":
-        """The layout of a (channels, height, width) map."""
+    def of_map(cls, channels: int, height: int, width: int, pad: int = 1, dense: bool = False) -> "NjLayout":
+        """The layout, padded or dense, of a (channels, height, width) map."""
         if height != width or height % SUB:
             raise ValueError(f"NjLayout holds square maps whose side is a multiple of {SUB}; got {height} x {width}")
-        return cls(channels, height // SUB, pad)
+        return cls(channels, height // SUB, pad, dense)
 
     @property
     def row(self) -> int:
         """The coefficient distance between two rows of a sub-image."""
-        return SUB + self.pad
+        return SUB if self.dense else SUB + self.pad
 
     @property
     def size(self) -> int:
-        return self.channels * self.phases ** 2 * SLICE
+        return self.channels * self.phases ** 2 * SLICE // (2 if self.dense else 1)
+
+    @property
+    def slots_shape(self) -> tuple[int, ...]:
+        """The shape of the map's values as ciphertexts hold them: x and y for a padded map, one for a dense one."""
+        return (self.size,) if self.dense else (2, self.size // 2)
 
     @property
     def height(self) -> int:
@@ -90,13 +107,14 @@ class NjLayout:
     def conv_output(self, channels: int, output_hw, n_slots: int) -> "NjLayout":
         """The layout of a conv's (channels, *output_hw) output: the smallest map that holds the channels in whole
         ciphertexts of n_slots slots."""
-        needed = NjLayout.of_map(channels, *output_hw, self.pad)
-        return NjLayout.of_size(-(-needed.size // n_slots) * n_slots, needed.phases, self.pad)
+        needed = NjLayout.of_map(channels, *output_hw, self.pad, self.dense)
+        return NjLayout.of_size(-(-needed.size // n_slots) * n_slots, needed.phases, self.pad, self.dense)
 
     def slot(self, channel, row, column):
         """The position of each (channel, row, column); takes ints or index arrays, numpy or torch."""
         p = self.phases
-        return ((channel * p + row % p) * p + column % p) * SLICE + (row // p) * self.row + column // p
+        py = p // 2 if self.dense else p
+        return ((channel * py + row % py) * p + column % p) * SLICE + (row // py) * self.row + column // p
 
     def slot_map(self) -> torch.Tensor:
         """[C, 8 p, 8 p] position of each map entry."""
@@ -124,7 +142,7 @@ class NjLayout:
 
 
 class HomNjConv(HomSlotConv):
-    """A convolution between two maps in NjLayout, in the slot domain (HomSlotConv).
+    """A convolution between two maps in NjLayout, both padded or both dense, in the slot domain (HomSlotConv).
 
     Input: a ciphertext of n slots whose first values are the input map's, in natural order: (n,).
     Output: the values, in natural order, of the smallest map that holds the conv's channels in whole ciphertexts of
@@ -133,19 +151,22 @@ class HomNjConv(HomSlotConv):
     others are zero, as is an output position off the image. One level; the scale is kept.
 
     Args:
-        pad: The layouts' pad (NjLayout). The other arguments are HomSlotConv's.
+        pad: The layouts' pad (NjLayout).
+        dense: The maps are in the dense NjLayout. The other arguments are HomSlotConv's.
     """
 
     OP_TYPE = HomOpType.NjConv
 
     def __init__(self, kernel_shape, image_hw, stride=(1, 1), padding=(0, 0), dilation=(1, 1),
-                 with_modswitch: bool = True, bias: bool = False, pad: int = 1, groups: int = 1) -> None:
+                 with_modswitch: bool = True, bias: bool = False, pad: int = 1, dense: bool = False,
+                 groups: int = 1) -> None:
         super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups)
         self.pad = pad
+        self.dense = dense
 
     def _layouts(self, n_slots: int) -> tuple[NjLayout, NjLayout]:
         """The layout of the input's channels, in a ciphertext of n_slots slots, and the output map's."""
-        source = NjLayout.of_map(self.in_channels, *self.image_hw, self.pad)
+        source = NjLayout.of_map(self.in_channels, *self.image_hw, self.pad, self.dense)
         if source.size > n_slots:
             raise ValueError(f"HomNjConv reads a map of {source.size} values from {n_slots}")
         return source, source.conv_output(self.out_channels, self.output_hw, n_slots)

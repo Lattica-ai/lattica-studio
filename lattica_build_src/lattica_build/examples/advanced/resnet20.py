@@ -1,8 +1,10 @@
 """ResNet-20 on CIFAR-10 at N = 2**15 with every ReLU inside a low-precision bootstrap, with osmr/pytorchcv's
 weights and per-channel deltas. Each HomFusedBootstrap runs a ReLU after EvalMod and the convolutions after that ReLU
 in its SlotsToCoefs, so the maps stay coefficient-encoded, in NjLayout, from one bootstrap to the next. The first conv
-and its ReLU run without a bootstrap, on the input's levels."""
+and its ReLU run without a bootstrap, on the input's levels. The client sends the image as three shifted copies per
+color channel (see x_copies), so the first conv reads along one axis only, which takes fewer rotations."""
 import io
+import itertools
 import json
 import pickle
 import random
@@ -39,8 +41,11 @@ PT_SCALE = 2 ** 26
 Q_LIST_PRECISION = ((52, 26),)
 # 5 special primes of 61 bits: every key within the 128-bit bound at N = 2**15
 N_SPECIAL_PRIMES = 5
-# The maps of layers 1 and 3 (32 x 32 and 8 x 8), where the first conv and the head pack their values
-LAYOUTS = {1: NjLayout(16, 4), 3: NjLayout(64, 1)}
+# The maps of layers 1 and 3 (32 x 32 and 8 x 8), where the first conv and the head pack their values. Layer 1's is
+# dense, half the values of a padded one: its 3 x 3 convolutions read, past a row's end, a pixel of another row in
+# place of a zero. The graph runs on the transposed image with transposed kernels, which gives the same logits and
+# puts those reads on the columns' ends.
+LAYOUTS = {1: NjLayout(16, 4, dense=True), 3: NjLayout(64, 1)}
 S1_LEVELS = (4, 3)
 # The ReLUs, per position ("stem", "L{layer}B{block}r{1|2}") and per channel c. No labels and no training: every fit
 # follows only the inputs the channel sees on the 45,000 CIFAR-10 training images that are not held out.
@@ -75,11 +80,28 @@ CIFAR10_CLASSES = ('airplane', 'automobile', 'bird', 'cat', 'deer',
 N_CLASSES = len(CIFAR10_CLASSES)
 
 
+def x_copies(image):
+    """An RGB (3, H, W) image as nine copies [9, H, W]: copy 3 c + d is channel c shifted by d - 1 pixels along x,
+    with zeros shifted in, so its pixel (y, x) is the image's (y, x + d - 1). A 3 x 3 conv of the image is then a
+    3 x 1 conv of the copies (see on_copies), which reads along y only."""
+    wide = torch.nn.functional.pad(image, (1, 1))
+    return torch.stack([wide[c, :, d:d + image.shape[-1]] for c in range(3) for d in range(3)])
+
+
+def on_copies(weight):
+    """A 3 x 3 conv's weight [out, 3, 3, 3] as the 3 x 1 kernel [out, 9, 3, 1] on x_copies: tap (dy, dx) of channel c
+    is tap dy of copy 3 c + dx."""
+    kernel = weight.new_zeros(weight.shape[0], 9, 3, 1)
+    for c, d in itertools.product(range(3), range(3)):
+        kernel[:, 3 * c + d, :, 0] = weight[:, c, :, d]
+    return kernel
+
+
 def _conv(conv, bn, delta_out, delta_in):
     """A conv as a tail, and its weight and bias with its batch norm folded in, from delta_in times its input map to
     delta_out times its output, one delta per channel: the units the ReLUs work in."""
-    weight, mean, var, gamma, beta = (t.detach().double() for t in (conv.weight, bn.running_mean, bn.running_var,
-                                                                     bn.weight, bn.bias))
+    weight, mean, var, gamma, beta = (t.detach().double() for t in (conv.weight.transpose(-1, -2), bn.running_mean,
+                                                                     bn.running_var, bn.weight, bn.bias))
     weight, bias = HomConvBase._fold_batch_norm(weight, None, mean, var, gamma, beta, bn.eps, delta_out)
     tail = {"kind": "conv", "stride": conv.stride[0]}
     return tail, [weight / delta_in[None, :, None, None], bias]
@@ -106,15 +128,18 @@ class _Stem(HomOp):
         layout = LAYOUTS[1]
         delta = DELTA_INITIAL
         weight, bias = _conv(model.conv1, model.bn1, delta, torch.ones(3, dtype=torch.float64))[1]
-        self.conv = HomNjConv(weight.shape, (layout.height, layout.width), padding=1, bias=True).set_data(weight, bias)
+        kernel = on_copies(weight)
+        self.conv = HomNjConv(kernel.shape, (layout.height, layout.width), padding=(1, 0), bias=True,
+                              dense=layout.dense).set_data(kernel, bias)
         coefs = torch.zeros(layout.channels, 15, dtype=torch.float64)
         coefs[:, ::2] = torch.tensor(RELU["stem"], dtype=torch.float64) / 2
         coefs[:, 1] += 0.5
-        values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1).reshape(2, -1, 15)
+        values = torch.stack([layout.pack_channels(coefs[:, k]) for k in range(15)], dim=-1)
+        values = values.reshape(*layout.slots_shape, 15)
         self.relu = HomPolyEvalElementwise(dims=values.shape).set_data(values)
         tails, data = _block_input_tails(1, 1, first_block, delta)
         self.slots_to_coefs = HomFusedSlotsToCoefs(tails, (7,), "natural", MESSAGE_SCALE,
-                                                   layout.phases).set_data(*data)
+                                                   layout.phases, dense=layout.dense).set_data(*data)
 
     def forward(self, x: HomValue) -> HomValue:
         return self.slots_to_coefs(self.relu(self.conv(x)))
@@ -128,15 +153,19 @@ class _Block(HomOp):
     def __init__(self, layer, block, model_block, next_tails):
         super().__init__()
         delta1, delta2 = DELTAS[layer - 1][block - 1]
+        dense = layer == 1 and LAYOUTS[1].dense
         conv2, data = _conv(model_block.conv2, model_block.bn2, delta2, delta1)
         # the block's maps: 32 x 32 in layer 1, then half the side per layer
         phases = LAYOUTS[1].phases >> (layer - 1)
-        self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases,
-                                       MESSAGE_SCALE).set_data(
+        self.relu1 = HomFusedBootstrap([conv2], S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases, MESSAGE_SCALE,
+                                       dense=dense).set_data(
             torch.tensor(RELU[f"L{layer}B{block}r1"], dtype=torch.float64), *data)
         tails, data = next_tails
+        # layer 2's convolutions read layer 1's last map in the padded layout
+        padded_tails = dense and any(tail.get("stride") == 2 for tail in tails)
         self.relu2 = HomFusedBootstrap(tails, S1_LEVELS, RELU["s_max"], RELU["log_delta"], phases,
-                                       MESSAGE_SCALE if tails else None).set_data(
+                                       MESSAGE_SCALE if tails else None, dense=dense,
+                                       padded_tails=padded_tails).set_data(
             torch.tensor(RELU[f"L{layer}B{block}r2"], dtype=torch.float64), *data)
 
     def forward(self, x: HomValue) -> HomValue:
@@ -236,10 +265,9 @@ class Pipeline(PipelineWrapper):
 
     @staticmethod
     def pack_image(image):
-        """An RGB (3, 32, 32) image as the slot vector the client encrypts: the first half of its values in LAYOUTS[1]
-        (channels zero-padded), which holds its 3 channels, in natural order."""
-        layout = LAYOUTS[1]
-        return layout.pack(image)[:layout.size // 2]
+        """An RGB (3, 32, 32) image as the slot vector the client encrypts: the x_copies of its transpose as the
+        channels of a map in LAYOUTS[1] (zero-padded to its channels), in natural order."""
+        return LAYOUTS[1].pack(x_copies(image.transpose(-1, -2)))
 
     def _set_example_pt(self):
         self._img, self._category = self.load_cifar_sample()
