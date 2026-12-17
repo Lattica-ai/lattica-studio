@@ -2,6 +2,7 @@
 
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.slots.ring_utils import SlotOp, from_ring, input_layout, repeat_axis, to_ring
+from lattica_build.params.params import _is_power_of_two
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
@@ -35,7 +36,7 @@ class HomPeriodicExtend(SlotOp):
         shape = list(input.tensor_shape)
         period = shape[axis] if in_client else input.n_slots
         # in hom the length is the output's n_slots
-        no_n_slots = not in_client and (self.length > internal_n or self.length.bit_count() != 1)
+        no_n_slots = not in_client and (self.length > internal_n or not _is_power_of_two(self.length))
         if shape[axis] > period or self.length % period or self.length <= 0 or no_n_slots:
             bound = "" if in_client else f", and a power of two up to {internal_n}"
             raise ValueError(f"PeriodicExtend takes at most {period} values, the period, and a positive length that "
