@@ -6,21 +6,15 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
 class HomPeriodicExtend(SlotOp):
-    """Lengthens the slot axis to `length` values by repeating its period: value j of the output is value
-    j mod n_slots of the input's period, the period's zero padding included.
+    """Repeats the input's period, its zero padding included, up to `length` values on the slot axis. The ciphertext
+    already repeats the period, so only the traced shape changes: no key switch and no level.
 
-    The ciphertext already repeats the period over the ring, so only the traced shape changes: exact, with no key
-    switch and no level.
-
-    In client_pre and client_post the input is a clear tensor, with no slot axis and no padding: the client repeats
-    the values of axis `dim`.
+    In a client section, the client repeats axis `dim` of the clear values instead.
 
     Args:
-        length: Values on the output's repeated axis: a positive multiple of the input's n_slots (in a client
-            section, of the axis's size), at most the ring's slots. Left out, it is all the slots of the section's
-            ring: in client_pre with a ring switch, the small ring's.
-        dim: The axis to repeat in a client section, where it is required. The homomorphic section repeats the slot
-            axis and takes no `dim`.
+        length: A positive multiple of n_slots (in a client section, of the axis's size), at most the slots of the
+            section's ring, which is the default.
+        dim: The axis to repeat in a client section: required there, and not allowed in the homomorphic section.
     """
 
     OP_TYPE = HomOpType.PeriodicExtend
