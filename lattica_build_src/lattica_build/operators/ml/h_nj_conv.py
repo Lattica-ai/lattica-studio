@@ -22,8 +22,8 @@ def bit_reverse_slices(values: torch.Tensor) -> torch.Tensor:
 
 
 def check_fills_slot_period(name: str, input: HomValue) -> None:
-    """Raises if the input's last axis is shorter than its slot period: the ciphertext then holds zeros in the period's
-    other slots, while the op lays its maps out as if the axis repeated."""
+    """Raises unless the input's slot axis, its last one, holds exactly one slot period. With fewer values the
+    ciphertext holds zeros in the rest of the period, while the op lays its maps out as if the axis repeated."""
     if input.n_slots is not None and input.n_slots != input.tensor_shape[-1]:
         raise ValueError(f"{name} takes an input that fills its slot period; got {input.tensor_shape[-1]} values in a "
                          f"period of {input.n_slots} slots")
