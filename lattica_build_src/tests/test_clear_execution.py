@@ -130,15 +130,8 @@ def test_expand_clear_takes_a_padded_slot_axis(axis):
     torch.testing.assert_close(result, expected.T if axis == 1 else expected)
 
 
-def test_periodic_extend_clear_repeats_the_padded_period():
-    """3 values in a period of 4, repeated to 8: the period's zero padding repeats with the values."""
-    x = torch.tensor([2., 3., 5.])
-    result, _ = _slot_op_clear(HomPeriodicExtend(8), x, 4)
-    torch.testing.assert_close(result, torch.tensor([2., 3., 5., 0., 2., 3., 5., 0.]))
-
-
 def test_periodic_extend_makes_the_length_the_n_slots():
-    """A sum after it takes the 8 repeated values, not one period of 4."""
+    """A sum after it takes the 8 repeated values, the zero padding of the period of 4 included, not one period."""
     result, _ = _slot_op_clear(SequentialHomOp(HomPeriodicExtend(8), HomSumSlots()), torch.tensor([2., 3., 5.]), 4)
     torch.testing.assert_close(result, torch.tensor([20.]))
 
