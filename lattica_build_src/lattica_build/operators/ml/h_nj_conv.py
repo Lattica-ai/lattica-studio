@@ -139,17 +139,16 @@ class HomNjConv(HomSlotConv):
     OP_TYPE = HomOpType.NjConv
 
     def __init__(self, kernel_shape, image_hw, stride=(1, 1), padding=(0, 0), dilation=(1, 1),
-                 with_modswitch: bool = True, bias: bool = False, pad: int = 1) -> None:
-        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias)
+                 with_modswitch: bool = True, bias: bool = False, pad: int = 1, groups: int = 1) -> None:
+        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups)
         self.pad = pad
 
     def _layouts(self, n_slots: int) -> tuple[NjLayout, NjLayout]:
         """The layout of the input's channels, in a ciphertext of n_slots slots, and the output map's."""
-        out_channels, in_channels = self.kernel_shape[:2]
-        source = NjLayout.of_map(in_channels, *self.image_hw, self.pad)
+        source = NjLayout.of_map(self.in_channels, *self.image_hw, self.pad)
         if source.size > n_slots:
             raise ValueError(f"HomNjConv reads a map of {source.size} values from {n_slots}")
-        return source, source.conv_output(out_channels, self.output_hw, n_slots)
+        return source, source.conv_output(self.out_channels, self.output_hw, n_slots)
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
