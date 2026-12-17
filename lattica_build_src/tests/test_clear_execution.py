@@ -350,29 +350,31 @@ def test_composites_and_pipeline_clear_execution():
     assert torch.equal(pipeline.forward_clear(x, hom_params=params), expected)
 
 
-@pytest.mark.parametrize("c_in,c_out,hw,kernel,stride,padding", [
-    (4, 4, (4, 4), 3, 1, 1),     # same layout
-    (4, 8, (4, 4), 3, 2, 1),     # strided, re-interleaved to 8 channels
-    (8, 10, (1, 1), 1, 1, 0),    # the FC head: 10 channels in 16 slots
+@pytest.mark.parametrize("c_in,c_out,hw,kernel,stride,padding,groups", [
+    (4, 4, (4, 4), 3, 1, 1, 1),     # same layout
+    (4, 8, (4, 4), 3, 2, 1, 1),     # strided, re-interleaved to 8 channels
+    (8, 10, (1, 1), 1, 1, 0, 1),    # the FC head: 10 channels in 16 slots
+    (4, 8, (4, 4), 3, 1, 1, 2),     # two groups, each from 2 channels to 4
+    (4, 4, (4, 4), 3, 1, 1, 4),     # depthwise
 ])
-def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding):
+def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding, groups):
     """HomMuxConv in the clear: unpack, conv2d, pack into the output layout."""
     from lattica_build.operators.ml.h_mux_conv import HomMuxConv, MuxLayout
 
     torch.manual_seed(0)
     x = torch.randn(c_in, *hw, dtype=torch.float64)
-    weight = torch.randn(c_out, c_in, kernel, kernel, dtype=torch.float64)
+    weight = torch.randn(c_out, c_in // groups, kernel, kernel, dtype=torch.float64)
     bias = torch.randn(c_out, dtype=torch.float64)
-    conv = HomMuxConv((c_out, c_in, kernel, kernel), hw, stride=stride, padding=padding)
+    conv = HomMuxConv(weight.shape, hw, stride=stride, padding=padding, groups=groups)
     conv.set_data(weight)
     vec = MuxLayout(c_in, *hw).pack(x)
 
-    expected = torch.nn.functional.conv2d(x[None], weight, stride=stride, padding=padding)[0]
+    expected = torch.nn.functional.conv2d(x[None], weight, stride=stride, padding=padding, groups=groups)[0]
     out = conv.forward_clear(vec)
     assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected)
     assert int((out != 0).sum()) <= expected.numel()
 
-    conv_bias = HomMuxConv((c_out, c_in, kernel, kernel), hw, stride=stride, padding=padding, bias=True)
+    conv_bias = HomMuxConv(weight.shape, hw, stride=stride, padding=padding, bias=True, groups=groups)
     conv_bias.set_data(weight, bias)
     out = conv_bias.forward_clear(vec)
     assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected + bias[:, None, None])
@@ -763,41 +765,50 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
 
 
-@pytest.mark.parametrize("out_channels, kernel, stride, padding, pad, n_slots, shape, dense", [
-    (4, (3, 3), 1, 1, 1, 1024, (2, 1024), False),      # the output map takes two ciphertexts
-    (4, (5, 5), 1, 2, 2, 1024, (2, 1024), False),      # a 5 x 5 kernel, on a layout with two zeros per row
-    (3, (3, 3), 1, 1, 1, 1024, (2, 1024), False),      # fewer channels than the output map holds: the others are zero
-    (2, (3, 3), 1, 1, 1, 1024, (1024,), False),        # the conv's channels fit the input's slots: one ciphertext
-    (4, (3, 3), 1, 1, 1, 2048, (2048,), False),        # the input at the map's size: one ciphertext
-    (8, (3, 3), 2, 1, 1, 1024, (1024,), False),        # stride 2, to half the resolution
-    (4, (5, 3), 1, (2, 1), 1, 2048, (2048,), False),   # a rectangular kernel
-    (4, (3, 3), 1, 1, 1, 1024, (1024,), True),         # dense maps: the output map fills one ciphertext
-    (3, (5, 5), 1, 2, 1, 1024, (1024,), True),         # dense maps, a 5 x 5 kernel and an unused channel
-    (8, (3, 3), 2, 1, 1, 1024, (1024,), True),         # dense maps, stride 2 to 1 phase, in 64-value slices
+@pytest.mark.parametrize("out_channels, kernel, stride, padding, pad, n_slots, shape, dense, groups", [
+    (4, (3, 3), 1, 1, 1, 1024, (2, 1024), False, 1),      # the output map takes two ciphertexts
+    (4, (5, 5), 1, 2, 2, 1024, (2, 1024), False, 1),      # a 5 x 5 kernel, on a layout with two zeros per row
+    (3, (3, 3), 1, 1, 1, 1024, (2, 1024), False, 1),      # fewer channels than the output map holds
+    (2, (3, 3), 1, 1, 1, 1024, (1024,), False, 1),        # the conv's channels fit the input's slots: one ciphertext
+    (4, (3, 3), 1, 1, 1, 2048, (2048,), False, 1),        # the input at the map's size: one ciphertext
+    (8, (3, 3), 2, 1, 1, 1024, (1024,), False, 1),        # stride 2, to half the resolution
+    (4, (5, 3), 1, (2, 1), 1, 2048, (2048,), False, 1),   # a rectangular kernel
+    (4, (3, 3), 1, 1, 1, 1024, (2, 1024), False, 2),      # two groups, each from 1 channel to 2
+    (2, (3, 3), 1, 1, 1, 1024, (1024,), False, 2),        # depthwise
+    (4, (3, 3), 1, 1, 1, 1024, (1024,), True, 1),         # dense maps: the output map fills one ciphertext
+    (3, (5, 5), 1, 2, 1, 1024, (1024,), True, 1),         # dense maps, a 5 x 5 kernel and an unused channel
+    (8, (3, 3), 2, 1, 1, 1024, (1024,), True, 1),         # dense maps, stride 2 to 1 phase, in 64-value slices
 ], ids=["two ciphertexts", "5 x 5", "unused channel", "fits the input's slots", "input at the map's size", "stride 2",
-        "rectangular kernel", "dense", "dense 5 x 5", "dense stride 2"])
+        "rectangular kernel", "two groups", "depthwise", "dense", "dense 5 x 5", "dense stride 2"])
 def test_nj_conv_clear_gives_torchs_conv_in_the_output_layout(out_channels, kernel, stride, padding, pad, n_slots,
-                                                              shape, dense):
+                                                              shape, dense, groups):
     """HomNjConv on a ciphertext whose first values hold a map in NjLayout gives torch's conv2d as the output map's
     values, in ciphertexts of the input's slot count. The map's channels beyond the conv's are zero."""
     from lattica_build.operators.ml.h_nj_conv import HomNjConv, NjLayout
 
     generator = torch.Generator().manual_seed(0)
     maps = torch.rand(2, 16, 16, generator=generator, dtype=torch.float64)
-    weight = torch.rand(out_channels, 2, *kernel, generator=generator, dtype=torch.float64) - 0.5
+    weight = torch.rand(out_channels, 2 // groups, *kernel, generator=generator, dtype=torch.float64) - 0.5
     bias = torch.rand(out_channels, generator=generator, dtype=torch.float64)
     source = NjLayout(2, 2, pad, dense)
     values = torch.zeros(n_slots, dtype=torch.float64)
     values[:source.size] = source.pack(maps)
-    op = HomNjConv(weight.shape, (16, 16), stride=stride, padding=padding, bias=True, pad=pad,
-                   dense=dense).set_data(weight, bias)
+    op = HomNjConv(weight.shape, (16, 16), stride=stride, padding=padding, bias=True, pad=pad, dense=dense,
+                   groups=groups).set_data(weight, bias)
     out = op(values)
     assert out.shape == shape
     assert op.infer_output_shape(HomValue(tensor_shape=(n_slots,)), internal_n=min(n_slots, 2048)).tensor_shape == shape
-    expected = torch.nn.functional.conv2d(maps[None], weight, bias, stride=stride, padding=padding)[0]
+    expected = torch.nn.functional.conv2d(maps[None], weight, bias, stride=stride, padding=padding, groups=groups)[0]
     layout = NjLayout.of_size(out.numel(), expected.shape[-1] // 8, pad, dense)
     torch.testing.assert_close(layout.unpack(out.reshape(-1))[:out_channels], expected)
     assert torch.all(out.reshape(-1) == layout.pack(expected))
+
+
+def test_slot_conv_refuses_groups_that_do_not_divide_its_output_channels():
+    from lattica_build.operators.ml.h_mux_conv import HomMuxConv
+
+    with pytest.raises(ValueError, match="groups must be a positive int that divides C_out = 4"):
+        HomMuxConv((4, 1, 3, 3), (4, 4), padding=1, groups=3)
 
 
 def test_nj_conv_refuses_two_ciphertexts_for_a_map_that_one_holds():

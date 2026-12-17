@@ -206,8 +206,9 @@ class HomNjConv(HomSlotConv):
     OP_TYPE = HomOpType.NjConv
 
     def __init__(self, kernel_shape, image_hw, stride=(1, 1), padding=(0, 0), dilation=(1, 1),
-                 with_modswitch: bool = True, bias: bool = False, pad: int = 1, dense: bool = False) -> None:
-        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias)
+                 with_modswitch: bool = True, bias: bool = False, pad: int = 1, dense: bool = False,
+                 groups: int = 1) -> None:
+        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups)
         self.pad = pad
         self.dense = dense
 
@@ -216,11 +217,10 @@ class HomNjConv(HomSlotConv):
 
     def _layouts(self, n_slots: int) -> tuple[NjLayout, NjLayout]:
         """The layout of the input's channels, in a ciphertext of n_slots slots, and the output map's."""
-        out_channels, in_channels = self.kernel_shape[:2]
-        source = NjLayout.of_map(in_channels, *self.image_hw, self.pad, self.dense)
+        source = NjLayout.of_map(self.in_channels, *self.image_hw, self.pad, self.dense)
         if source.size > n_slots:
             raise ValueError(f"HomNjConv reads a map of {source.size} values from {n_slots}")
-        return source, source.conv_output(out_channels, self.output_hw, n_slots)
+        return source, source.conv_output(self.out_channels, self.output_hw, n_slots)
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         n_slots = input.tensor_shape[-1]
@@ -238,6 +238,7 @@ class HomNjConv(HomSlotConv):
     def forward_clear(self, input):
         n_slots = input.shape[-1]
         source, output = self._layouts(n_slots)
-        y = self._clear_conv2d(source.unpack(input)[None], stride=self.stride, padding=self.padding)[0]
+        y = self._clear_conv2d(source.unpack(input)[None], stride=self.stride, padding=self.padding,
+                               groups=self.groups)[0]
         values = output.pack(y)
         return values if output.size == n_slots else values.reshape(-1, n_slots)

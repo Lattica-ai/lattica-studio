@@ -113,7 +113,7 @@ def _infer_mux_output(input: HomValue, in_slots: int, out_slots: int, internal_n
 class HomMuxConv(HomSlotConv):
     """Convolution on the mux layout (HomSlotConv).
 
-    kernel_shape: (C_out, C_in, kh, kw). image_hw: (H, W) of the input. A strided
+    kernel_shape: (C_out, C_in / groups, kh, kw). image_hw: (H, W) of the input. A strided
     conv also re-interleaves its output to the C_out channels, in the same level.
     bias: a per-channel bias after the weight, added at every slot of
     its channel.
@@ -132,22 +132,21 @@ class HomMuxConv(HomSlotConv):
                  with_modswitch: bool = True,
                  bias: bool = False,
                  row_gap: int = 1,
-                 keep_gap: bool = False) -> None:
-        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias)
+                 keep_gap: bool = False,
+                 groups: int = 1) -> None:
+        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups)
         self.row_gap = row_gap
         self.keep_gap = keep_gap
-        c_out, c_in = self.kernel_shape[:2]
         if keep_gap and self.stride[0] != self.stride[1]:
             raise ValueError(f"keep_gap needs a square stride, got {self.stride}")
-        if keep_gap and c_out != self.stride[1] * c_in:
-            raise ValueError(f"keep_gap puts the output's channels in the slots of the pixels a stride skips: "
-                             f"C_out must be stride * C_in = {self.stride[1] * c_in}, got {c_out}")
+        if keep_gap and self.out_channels != self.stride[1] * self.in_channels:
+            raise ValueError(f"keep_gap puts the output's channels in the slots of the pixels a stride skips: C_out "
+                             f"must be stride * C_in = {self.stride[1] * self.in_channels}, got {self.out_channels}")
 
     def _layouts(self):
         """The input and output maps' layouts, each at its own period."""
-        c_out, c_in = self.kernel_shape[:2]
-        input_layout = MuxLayout(c_in, *self.image_hw, row_gap=self.row_gap)
-        return input_layout, input_layout.conv_output(c_out, self.output_hw, self.stride[0], self.keep_gap)
+        input_layout = MuxLayout(self.in_channels, *self.image_hw, row_gap=self.row_gap)
+        return input_layout, input_layout.conv_output(self.out_channels, self.output_hw, self.stride[0], self.keep_gap)
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         input_layout, output_layout = self._layouts()
@@ -162,7 +161,7 @@ class HomMuxConv(HomSlotConv):
             input = repeat_axis(input, input_layout.n_slots, -1)
         batch = input.shape[:-1]
         x = input_layout.unpack(input.reshape(-1, input.shape[-1]))
-        y = self._clear_conv2d(x, stride=self.stride, padding=self.padding)
+        y = self._clear_conv2d(x, stride=self.stride, padding=self.padding, groups=self.groups)
         out = input.new_zeros((y.shape[0], output_layout.n_slots))
         out[:, output_layout.slot_map()] = y
         return out.reshape(*batch, out.shape[-1])
