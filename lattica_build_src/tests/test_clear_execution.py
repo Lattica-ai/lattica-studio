@@ -138,22 +138,57 @@ def test_periodic_extend_clear_repeats_the_padded_period():
     torch.testing.assert_close(result, torch.tensor([2., 3., 5., 0., 2., 3., 5., 0.]))
 
 
+def test_periodic_extend_in_client_sections_repeats_dim():
+    """The client has no slot axis: each row of 4 values is repeated to 16 before encryption, and the 2 decrypted rows
+    to 6 rows."""
+    x = torch.arange(8.).reshape(2, 4)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=16)
+    pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(16, dim=1)], hom=HomModSwitch(),
+                                   client_post=[HomPeriodicExtend(6, dim=0)], input_shape=(2, 4))
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(3, 4))
+
+
 def test_periodic_extend_without_a_length_fills_the_ring():
-    """The same op fills the n/2 slots of each ring it is built for."""
-    x = torch.arange(4.)
-    pipeline = HomomorphicPipeline(hom=HomPeriodicExtend(), input_shape=(4,))
-    for n in (256, 512):
-        params = HomParams(n=n, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
-        torch.testing.assert_close(pipeline.forward_clear(x, artifact=pipeline.serialize(params)), x.repeat(n // 8))
+    """The client fills the small ring's 2^10 slots and the homomorphic section the n/2 of its own, on each build."""
+    x = torch.arange(8.).reshape(2, 4)
+    pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
+                                   hom=SequentialHomOp(HomRingSwitch(log_n_subring=11), HomPeriodicExtend()),
+                                   input_shape=(2, 4))
+    for n in (2**13, 2**14):
+        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=1024, num_special_primes=6,
+                           n_slots=2**10)
+        artifact = pipeline.serialize(params)
+        assert json.loads(artifact[0])['pipeline_sections']['input_shape_to_hom_section'] == [2, 2**10]
+        torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), x.repeat(1, n // 8))
 
 
 @pytest.mark.parametrize('length', [0, 6, 256])
-def test_periodic_extend_rejects_a_length(length):
+def test_periodic_extend_in_a_client_section_rejects_a_length(length):
+    """No values at all, not a multiple of the 4 values, or more than the ring's 128 slots."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(length, dim=0)], hom=HomModSwitch(), input_shape=(4,))
+    with pytest.raises(ValueError, match=f"positive multiple of the 4 values on axis 0, at most the 128 slots of the "
+                                         f"client's ring: got length {length}"):
+        pipeline.serialize(params)
+
+
+@pytest.mark.parametrize('length', [0, 6, 256])
+def test_periodic_extend_in_the_homomorphic_section_rejects_a_length(length):
     """No values at all, not a multiple of n_slots, or more than the ring's 128 slots."""
     params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
     with pytest.raises(ValueError, match=f"positive multiple of n_slots, at most internal_n=128: got 3 values and "
                                          f"length {length}"):
         HomomorphicPipeline(hom=HomPeriodicExtend(length), input_shape=(3,)).serialize(params)
+
+
+@pytest.mark.parametrize('client_pre, hom, message', [
+    ([HomPeriodicExtend(8)], HomModSwitch(), 'in a client section needs dim'),
+    (None, HomPeriodicExtend(8, dim=0), 'takes no dim: got dim=0'),
+])
+def test_periodic_extend_takes_dim_in_client_sections_only(client_pre, hom, message):
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=8)
+    with pytest.raises(ValueError, match=message):
+        HomomorphicPipeline(client_pre=client_pre, hom=hom, input_shape=(4,)).serialize(params)
 
 
 def test_periodic_extend_mask_and_sum_gather_rows_into_one_slot_axis():
