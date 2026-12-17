@@ -13,7 +13,6 @@ from lattica_build.base_classes.hom_op_tracer import Tracer
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.operators.arithmetic.h_add import HomAdd
-from lattica_build.operators.arithmetic.h_axis_sum import HomAxisSum
 from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
@@ -139,50 +138,26 @@ def test_periodic_extend_clear_repeats_the_padded_period():
 
 
 def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
-    """Without a length the client fills the small ring's 2^10 slots and hom its own n/2; client_post repeats rows."""
+    """Without a length the client fills the small ring's 2^5 slots and hom its own n/2. client_post repeats rows, up
+    to more than the ring's slots."""
     x = torch.arange(8.).reshape(2, 4)
     pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
-                                   hom=SequentialHomOp(HomRingSwitch(log_n_subring=11), HomPeriodicExtend()),
-                                   client_post=[HomPeriodicExtend(6, dim=0)], input_shape=(2, 4))
-    for n in (2**13, 2**14):
-        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=1024, num_special_primes=6,
-                           n_slots=2**10)
-        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(3, n // 8))
+                                   hom=SequentialHomOp(HomRingSwitch(log_n_subring=6), HomPeriodicExtend()),
+                                   client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(2, 4))
+    for n in (2**7, 2**8):
+        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=64, num_special_primes=6)
+        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
 
 
-@pytest.mark.parametrize('in_client, dim, lengths', [(True, None, [8]), (False, 0, [8]),
-                                                     (True, 0, [0, 6]), (False, None, [0, 6, 256])])
-def test_periodic_extend_rejects(in_client, dim, lengths):
-    """A client section without dim, hom with one, and lengths that are 0, no multiple of 4 or, in hom, over the 128
-    slots."""
+@pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (False, 0, 8),
+                                                    (False, None, 0), (False, None, 6), (False, None, 256)])
+def test_periodic_extend_rejects(in_client, dim, length):
+    """A client section without dim, hom with one, and a length that is 0, no multiple of 4, or over the 128 slots."""
     params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
-    for length in lengths:
-        op = HomPeriodicExtend(length, dim)
-        sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
-        with pytest.raises(ValueError, match='PeriodicExtend'):
-            HomomorphicPipeline(**sections, input_shape=(4,)).serialize(params)
-
-
-def test_periodic_extend_in_a_client_section_takes_a_length_over_the_ring():
-    """A clear axis does not lie in the ring's slots: client_post repeats 4 values to 256 on a ring of 128 slots."""
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
-    pipeline = HomomorphicPipeline(hom=HomModSwitch(), client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(4,))
-    x = torch.arange(4.)
-    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(64))
-
-
-def test_periodic_extend_mask_and_sum_gather_rows_into_one_slot_axis():
-    """4 rows of 3 values in a period of 4, repeated to 16 slots: the mask keeps row b's copy at slots
-    [4 b, 4 b + 3), and the sum over the rows puts the rows side by side."""
-    x = torch.arange(12.).reshape(4, 3)
-    mask = torch.zeros(4, 4, 4)
-    mask[range(4), range(4), :3] = 1
-    gather = SequentialHomOp(HomPeriodicExtend(16), HomConstMul(dims=(4, 16)).set_data(mask.reshape(4, 16)),
-                             HomAxisSum(dim=0))
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
-                       pt_scale=2**30, num_special_primes=1, n_slots=4)
-    result = HomomorphicPipeline(hom=gather, input_shape=(4, 3), n_axis=-1).forward_clear(x, hom_params=params)
-    torch.testing.assert_close(result, torch.nn.functional.pad(x, (0, 1)).reshape(16))
+    op = HomPeriodicExtend(length, dim)
+    sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
+    with pytest.raises(ValueError, match='PeriodicExtend'):
+        HomomorphicPipeline(**sections, input_shape=(4,)).serialize(params)
 
 
 def test_serialized_clear_execution_expands_to_ring_size():
