@@ -166,7 +166,6 @@ class HomNjConv(HomSlotConv):
     def forward_clear(self, input):
         n_slots = input.shape[-1]
         source, output = self._layouts(n_slots)
-        y = self._clear_conv2d(source.unpack(input)[None], stride=self.stride, padding=self.padding,
-                               groups=self.groups)[0]
+        y = self._clear_conv2d(source.unpack(input)[None], stride=self.stride, padding=self.padding)[0]
         values = output.pack(y)
         return values if output.size == n_slots else values.reshape(-1, n_slots)

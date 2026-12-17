@@ -160,7 +160,7 @@ class HomMuxConv(HomSlotConv):
             input = input.repeat(*([1] * (input.dim() - 1)), input_layout.n_slots // input.shape[-1])
         batch = input.shape[:-1]
         x = input_layout.unpack(input.reshape(-1, input.shape[-1]))
-        y = self._clear_conv2d(x, stride=self.stride, padding=self.padding, groups=self.groups)
+        y = self._clear_conv2d(x, stride=self.stride, padding=self.padding)
         out = input.new_zeros((y.shape[0], output_layout.n_slots))
         out[:, output_layout.slot_map()] = y
         return out.reshape(*batch, out.shape[-1])
