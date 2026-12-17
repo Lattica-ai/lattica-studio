@@ -1,17 +1,8 @@
 """See `operators/slots/README.md` for usage details."""
 
-import torch
-
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.operators.slots.ring_utils import SlotOp, input_layout
+from lattica_build.operators.slots.ring_utils import SlotOp, from_ring, input_layout, repeat_axis, to_ring
 from lattica_build.serialization.hom_op_pb2 import HomOpType
-
-
-def repeat_axis(x: torch.Tensor, length: int, dim: int) -> torch.Tensor:
-    """`x` with axis `dim` repeated to `length` values, a multiple of the axis's size."""
-    repeats = [1] * x.dim()
-    repeats[dim] = length // x.shape[dim]
-    return x.repeat(repeats)
 
 
 class HomPeriodicExtend(SlotOp):
@@ -73,9 +64,7 @@ class HomPeriodicExtend(SlotOp):
         return input.make_copy(tensor_shape=tuple(shape))
 
     def forward_clear(self, input):
-        value, _ = input_layout(self, input)
+        value, internal_n = input_layout(self, input)
         if value.n_axis is None:
             return repeat_axis(input, self.length, self.dim)
-        values = input.movedim(value.n_axis, -1)
-        period = torch.nn.functional.pad(values, (0, value.n_slots - values.shape[-1]))
-        return repeat_axis(period, self.length, -1).movedim(-1, value.n_axis)
+        return from_ring(to_ring(input, value, internal_n), self.infer_output_shape(value, internal_n))

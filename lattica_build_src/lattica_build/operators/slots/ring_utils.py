@@ -50,6 +50,13 @@ def input_layout(op: SlotOp, x: torch.Tensor) -> tuple[HomValue, int]:
     return op.input_value, op.internal_n
 
 
+def repeat_axis(x: torch.Tensor, length: int, dim: int) -> torch.Tensor:
+    """`x` with axis `dim` repeated to `length` values, a multiple of the axis's size."""
+    repeats = [1] * x.dim()
+    repeats[dim] = length // x.shape[dim]
+    return x.repeat(repeats)
+
+
 def to_ring(x: torch.Tensor, value: HomValue, internal_n: int) -> torch.Tensor:
     """`x` as encryption lays it out: the slot axis moved last and split into (rings, internal_n)."""
     if tuple(x.shape) != value.tensor_shape:
@@ -58,8 +65,7 @@ def to_ring(x: torch.Tensor, value: HomValue, internal_n: int) -> torch.Tensor:
     x = x.movedim(value.n_axis, -1)
     if length <= value.n_slots or value.n_slots < internal_n:
         period = torch.nn.functional.pad(x[..., :value.n_slots], (0, max(value.n_slots - length, 0)))
-        ring = period.repeat(*([1] * (x.dim() - 1)), internal_n // value.n_slots)
-        return ring.unsqueeze(-2)
+        return repeat_axis(period, internal_n, -1).unsqueeze(-2)
     rings = -(-length // internal_n)
     x = torch.nn.functional.pad(x, (0, rings * internal_n - length))
     return x.unflatten(-1, (rings, internal_n))
