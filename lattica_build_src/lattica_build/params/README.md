@@ -25,7 +25,7 @@ Main fields you will tune:
 | Field | Why it matters |
 | --- | --- |
 | `n` | Ring size; `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
-| `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`). |
+| `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`; with a ring switch, the small ring's). |
 | `full_q_list_precision` | Level-budget blueprint (rows/cols structure). |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
@@ -178,7 +178,10 @@ Two distinct quantities describe slot capacity:
   packed into. Must be a power of two. When it is smaller than `internal_n`, the
   data is repeated `internal_n // n_slots` times across the full ring physical slots.
 
-Leave `n_slots` unset to pack on the full ring.
+Leave `n_slots` unset to pack on the full ring. When the pipeline starts with a
+`HomRingSwitch`, the input is encrypted in the small ring, so unset means that
+ring's slots (1024 for the default `log_n_subring=11`), and a larger `n_slots`
+raises `ValueError`.
 
 `HomParams.n_slots` is the sub-ring of the primary encrypted input. Additional
 encrypted inputs get theirs from `HomomorphicPipeline.custom_n_slots`
