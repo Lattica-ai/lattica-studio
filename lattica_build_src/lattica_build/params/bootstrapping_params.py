@@ -115,7 +115,7 @@ class BootstrappingParams:
     
     @classmethod
     def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int,
-                        special_bits: int = 0) -> "BootstrappingParams":
+                        special_bits: int = 0, complex_slots: bool = False) -> "BootstrappingParams":
         """The chain for bootstraps of these slot counts (each needs a BOOT_PARAMS_PER_N_SLOTS entry): as
         many CtS and StC levels as the deepest split, and CtS primes as wide as the widest need.
         A bootstrap with a shallower split skips the levels it does not use.
@@ -131,12 +131,17 @@ class BootstrappingParams:
         - every slot count's split has all of the chain's DFT levels: a bootstrap with fewer uses only part of a chain
           row, and the level-conserving level's keys are generated on whole rows;
         - every slot count's first CtS level has at most LCR_MAX_TERMS terms: 2**s diagonals for a first CtS factor of
-          s stages, times the n / (2 n_slots) rotations of the SubSum trace, where n is the ring dimension."""
+          s stages, times the n / (2 n_slots) rotations of the SubSum trace, where n is the ring dimension.
+
+        A SLIM chain gets the join word (slim_join) when every bootstrap has complex slots (complex_slots) and every
+        slot count is below n / 2, a proper subring: there EvalMod runs once, on the real and imaginary parts side by
+        side."""
         slot_counts = list(slot_counts)
         entries = [cls._n_slots_entry(n_slots) for n_slots in slot_counts]
         dft_levels = max(len(entry.dft_split) for entry in entries)
         cts_scale = max(entry.cts_scale for entry in entries)
-        params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale)
+        slim_join = slim_boot and complex_slots and all(2 * n_slots < n for n_slots in slot_counts)
+        params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, slim_join=slim_join)
         if special_bits <= LCR_MIN_SPECIAL_BITS or dft_levels == 1:
             return params
         for n_slots in slot_counts:
@@ -144,7 +149,8 @@ class BootstrappingParams:
             trace_rotations = n // (2 * n_slots)
             if len(split) < dft_levels or 2 ** split[-1] * trace_rotations > LCR_MAX_TERMS:
                 return params
-        return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True)
+        return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
+                   slim_join=slim_join)
 
     @staticmethod
     def _n_slots_entry(n_slots: int) -> SlotCountParams:
@@ -203,14 +209,18 @@ class BootstrappingParams:
         return self._n_slots_entry(n_slots).exit_scale
 
     def __init__(self, slim_boot: bool, dft_levels: int, cts_scale: int,
-                 lcr_first_cts: bool = False) -> None:
+                 lcr_first_cts: bool = False, slim_join: bool = False) -> None:
         """real_boot: the slots hold real values, so one EvalMod over the real part does
         (complex slots take two, on the real and imaginary parts); two or more real ciphertexts
         go through in pairs, as the two parts of one complex ciphertext. slim_boot: StC first,
         at the bottom of the chain, then ModRaise, CtS and EvalMod. dft_levels, cts_scale:
         the CtS and StC level count and the CtS prime size; for_slot_counts picks them.
         lcr_first_cts: the first CtS level is level-conserving, so it consumes no prime and the chain has one CtS
-        prime fewer; for_slot_counts picks it."""
+        prime fewer; for_slot_counts picks it.
+        slim_join: SLIM with complex slots on a subring runs EvalMod once, on the real and imaginary parts side by side,
+        and then joins them with a plaintext multiply, whose rescale drops a prime of a word after EvalMod's. That
+        plaintext is the one CtS-first multiplies into its first StC factor, so the word takes an StC prime's size;
+        for_slot_counts picks it."""
         for name, value in (("dft_levels", dft_levels), ("cts_scale", cts_scale)):
             if not isinstance(value, int) or value < 1:
                 raise ValueError(
@@ -228,6 +238,7 @@ class BootstrappingParams:
 
         self.dft_levels = dft_levels
         self.lcr_first_cts = lcr_first_cts
+        self.slim_join = slim_join
         self.n_cosine_levels = BOOT_CONFIGURATION['n_cosine_levels']
         self.n_arcsine_levels = BOOT_CONFIGURATION['n_arcsine_levels']
         self.cts_q_list_precision = self.get_q_list_precision(self.cts_scale, self.dft_levels - self.lcr_first_cts)
@@ -243,6 +254,8 @@ class BootstrappingParams:
         else:
             self.eval_mod_q_list_precision = self.get_q_list_precision(self.eval_mod_scale, self.n_cosine_levels + self.n_double_angle + self.n_arcsine_levels)
             self.double_angle_rows = None
+        if slim_join:
+            self.eval_mod_q_list_precision += ((self.stc_scale,),)
         self.stc_q_list_precision = self.get_q_list_precision(self.stc_scale, self.dft_levels)
         self.k = BOOT_CONFIGURATION['k']
         self.sparse_secret_hw = BOOT_CONFIGURATION['sparse_secret_hw']
