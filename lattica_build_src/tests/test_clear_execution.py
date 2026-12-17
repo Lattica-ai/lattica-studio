@@ -34,8 +34,8 @@ from lattica_build.operators.shape.h_squeeze import HomSqueeze
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
 from lattica_build.operators.slots.h_conj import HomConj
 from lattica_build.operators.slots.h_expand import HomExpand
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
-from lattica_build.operators.slots.h_repeat_slots import HomRepeatSlots
 from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
@@ -131,20 +131,53 @@ def test_expand_clear_takes_a_padded_slot_axis(axis):
     torch.testing.assert_close(result, expected.T if axis == 1 else expected)
 
 
-def test_repeat_slots_clear_repeats_the_padded_period():
+def test_periodic_extend_clear_repeats_the_padded_period():
     """3 values in a period of 4, repeated to 8: the period's zero padding repeats with the values."""
     x = torch.tensor([2., 3., 5.])
-    result, _ = _slot_op_clear(HomRepeatSlots(8), x, 4)
+    result, _ = _slot_op_clear(HomPeriodicExtend(8), x, 4)
     torch.testing.assert_close(result, torch.tensor([2., 3., 5., 0., 2., 3., 5., 0.]))
 
 
-def test_repeat_slots_mask_and_sum_gather_rows_into_one_slot_axis():
+def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
+    """Without a length the client fills the small ring's 2^10 slots and hom its own n/2; client_post repeats rows."""
+    x = torch.arange(8.).reshape(2, 4)
+    pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
+                                   hom=SequentialHomOp(HomRingSwitch(log_n_subring=11), HomPeriodicExtend()),
+                                   client_post=[HomPeriodicExtend(6, dim=0)], input_shape=(2, 4))
+    for n in (2**13, 2**14):
+        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=1024, num_special_primes=6,
+                           n_slots=2**10)
+        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(3, n // 8))
+
+
+@pytest.mark.parametrize('in_client, dim, lengths', [(True, None, [8]), (False, 0, [8]),
+                                                     (True, 0, [0, 6]), (False, None, [0, 6, 256])])
+def test_periodic_extend_rejects(in_client, dim, lengths):
+    """A client section without dim, hom with one, and lengths that are 0, no multiple of 4 or, in hom, over the 128
+    slots."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
+    for length in lengths:
+        op = HomPeriodicExtend(length, dim)
+        sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
+        with pytest.raises(ValueError, match='PeriodicExtend'):
+            HomomorphicPipeline(**sections, input_shape=(4,)).serialize(params)
+
+
+def test_periodic_extend_in_a_client_section_takes_a_length_over_the_ring():
+    """A clear axis does not lie in the ring's slots: client_post repeats 4 values to 256 on a ring of 128 slots."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
+    pipeline = HomomorphicPipeline(hom=HomModSwitch(), client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(4,))
+    x = torch.arange(4.)
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(64))
+
+
+def test_periodic_extend_mask_and_sum_gather_rows_into_one_slot_axis():
     """4 rows of 3 values in a period of 4, repeated to 16 slots: the mask keeps row b's copy at slots
     [4 b, 4 b + 3), and the sum over the rows puts the rows side by side."""
     x = torch.arange(12.).reshape(4, 3)
     mask = torch.zeros(4, 4, 4)
     mask[range(4), range(4), :3] = 1
-    gather = SequentialHomOp(HomRepeatSlots(16), HomConstMul(dims=(4, 16)).set_data(mask.reshape(4, 16)),
+    gather = SequentialHomOp(HomPeriodicExtend(16), HomConstMul(dims=(4, 16)).set_data(mask.reshape(4, 16)),
                              HomAxisSum(dim=0))
     params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
                        pt_scale=2**30, num_special_primes=1, n_slots=4)
