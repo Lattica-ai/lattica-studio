@@ -1,4 +1,3 @@
-import importlib
 import itertools
 import json
 import pickle
@@ -584,8 +583,7 @@ def test_bitonic_sort_composite_example_sorts_input():
     example.verify_results(result, expected)
 
 
-@pytest.mark.parametrize("module", ["resnet20", "cifar10_w3wrs"])
-def test_resnet_composite_example_matches_pretrained_model(module):
+def test_resnet_composite_example_matches_pretrained_model():
     from lattica_build.examples.advanced import resnet20
 
     examples_data = (
@@ -601,7 +599,7 @@ def test_resnet_composite_example_matches_pretrained_model(module):
 
     sample_index = random.Random(0).randrange(len(batch[b"labels"]))
     raw_image, _ = resnet20.Pipeline.load_cifar_sample(sample_index)
-    example = importlib.import_module(f"lattica_build.examples.advanced.{module}").Pipeline()
+    example = resnet20.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
     reference_model = example._model
@@ -625,27 +623,23 @@ def test_resnet_composite_example_matches_pretrained_model(module):
     )
 
 
-def test_cifar10_w3wrs_batch_gathers_each_images_logits():
-    """cifar10_w3wrs_batch on 4 images: slots [16 b, 16 b + 10) of its one output hold image b's logits, which
-    cifar10_w3wrs's class probabilities on that image alone are the softmax of, and the other slots are zero."""
-    from lattica_build.examples.advanced import cifar10_w3wrs, cifar10_w3wrs_batch, resnet20
+def test_cifar10_w3wqg_gives_its_torch_models_logits():
+    """cifar10_w3wqg on a test image: its clear logits are its torch model's, with zero imaginary parts."""
+    from lattica_build.examples.advanced import cifar10_w3wqg
 
-    class Batch(cifar10_w3wrs_batch.Pipeline):
-        BATCH = 4
-
-    images = [resnet20.Pipeline.load_cifar_sample(i)[0] for i in range(4)]
-    batch, single = Batch(), cifar10_w3wrs.Pipeline()
-    out = batch.build_pipeline().forward_clear(torch.stack([batch.pack_image(x) for x in images]),
-                                               hom_params=batch.build_params()).reshape(4, 16)
-    pipeline, params = single.build_pipeline(), single.build_params()
-    alone = torch.stack([pipeline.forward_clear(single.pack_image(x), hom_params=params) for x in images])
-    torch.testing.assert_close(out[:, :10].softmax(-1), alone)
-    assert torch.all(out[:, 10:] == 0)
+    example = cifar10_w3wqg.Pipeline()
+    pipeline = example.build_pipeline()
+    image, _ = example.load_cifar_sample(0)
+    logits = pipeline.forward_clear(example.pack_image(image), hom_params=example.build_params())
+    with torch.no_grad():
+        expected = example._model(example.normalize(image)[None])[0]
+    torch.testing.assert_close(logits.real, expected)
+    assert torch.all(logits.imag == 0)
 
 
 def test_cifar10_w3wqg_batch_logits_are_each_images_alone():
-    """cifar10_w3wqg_batch on 4 images: Pipeline.logits reads, from its one output, the logits cifar10_w3wqg gives
-    each image alone."""
+    """cifar10_w3wqg_batch on 4 images: Pipeline.logits reads, from its one output, cifar10_w3wqg's logits on each
+    image alone."""
     from lattica_build.examples.advanced import cifar10_w3wqg, cifar10_w3wqg_batch, resnet20
 
     class Batch(cifar10_w3wqg_batch.Pipeline):
@@ -902,8 +896,8 @@ def test_nj_ops_on_a_batch_give_each_entry_its_own_output(op_name):
         lead = 0
     batch = maps.movedim(0, lead)
     out = op(batch)
-    inferred = op.infer_output_shape(HomValue(tensor_shape=tuple(batch.shape), n_axis=batch.dim() - 1),
-                                     internal_n=ring)
+    inferred = op.infer_output_shape(HomValue(tensor_shape=tuple(batch.shape), n_axis=batch.dim() - 1,
+                                              is_complex=batch.is_complex()), internal_n=ring)
     assert tuple(inferred.tensor_shape) == tuple(out.shape) and inferred.n_axis == out.dim() - 1
     n_out_lead = out.dim() - 2
     for entry in range(3):
@@ -941,6 +935,10 @@ def test_fused_slots_to_coefs_maps_hold_at_least_two_slices():
     op.set_data(torch.zeros(1, 2, 3, 3))
     with pytest.raises(ValueError, match="the tails take 2 tensors"):
         op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
+    short = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (4, 2), "natural", 2 ** 28, 1)
+    short.set_data(torch.zeros(1, 2, 3, 3), torch.zeros(1))
+    with pytest.raises(ValueError, match="s1_levels must sum to log2 of the 128 values"):
+        short.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
     with pytest.raises(ValueError, match="power of two"):
         NjLayout(1, 3)
 
