@@ -105,10 +105,10 @@ from lattica_build.examples.advanced import mnist_fc
 from lattica_query import QueryClient
 from lattica_studio import LatticaStudio
 
-x = torch.zeros(mnist_fc.INPUT_SHAPE)
+mnist = mnist_fc.Pipeline()
+x = torch.zeros(mnist.input_shape)
 
 # Build locally, then deploy and compile on the platform.
-mnist = mnist_fc.Pipeline()
 artifact = build(
     mnist.build_pipeline(),
     mnist.build_params(),

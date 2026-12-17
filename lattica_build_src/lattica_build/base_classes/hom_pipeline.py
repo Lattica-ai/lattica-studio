@@ -26,7 +26,17 @@ from safetensors.torch import load as safetensors_load, save as safetensors_save
 from lattica_build.operators.composite.module_list import ModuleListHomOp
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.params.bootstrapping_params import BootstrappingParams
-from lattica_build.params.params import HomParams, DecompositionType
+from lattica_build.params.params import HomParams, DecompositionType, resolve_n_slots
+
+
+def load_tensors(tensors_bytes: bytes) -> Dict[str, Tensor]:
+    """Load the pipeline tensors and restore complex tensors recorded as real pairs."""
+    tensors = safetensors_load(tensors_bytes)
+    header_len = int.from_bytes(tensors_bytes[:8], "little")
+    metadata = json.loads(tensors_bytes[8:8 + header_len]).get("__metadata__") or {}
+    for name in json.loads(metadata.get("complex_tensors", "[]")):
+        tensors[name] = torch.view_as_complex(tensors[name].contiguous())
+    return tensors
 
 
 class PipeSec(enum.StrEnum):
@@ -46,16 +56,16 @@ class HomomorphicPipeline:
     client_post: Optional[Sequence[HomOp]] = None
 
     client_preprocessing_data: bytes = b""  # Additional raw data to be sent to the query client
-    as_complex:                bool  = False
+    input_is_complex: bool | dict[str, bool] = False
     input_shape: TensorShape | dict  = field(default_factory=tuple)
 
     # Optional per-input plaintext scales for additional encrypted inputs.
     # Keys must match names from input_shape when input_shape is a dict.
     custom_scales: Dict[str, int]    = field(default_factory=dict)
     # Optional per-input n_slots for additional encrypted inputs. The primary input
-    # takes its n_slots from hom_params.n_slots.
+    # takes its n_slots from hom_params.n_slots; an input left out (or None) is on the full ring.
     # Keys must match names from input_shape when input_shape is a dict.
-    custom_n_slots: Dict[str, int]   = field(default_factory=dict)
+    custom_n_slots: Dict[str, Optional[int]] = field(default_factory=dict)
     n_axis: Optional[int]  = None
 
     # Set True to skip compile-time verification.
@@ -82,6 +92,14 @@ class HomomorphicPipeline:
                 raise ValueError(f"input_shape is missing required inputs: {missing_input_names}")
         else:
             self.input_shape = {self.primary_input_name: self.input_shape}
+
+        if isinstance(self.input_is_complex, bool):
+            self.input_is_complex = dict.fromkeys(self.input_shape, self.input_is_complex)
+        else:
+            unknown = self.input_is_complex.keys() - self.input_shape.keys()
+            if unknown:
+                raise ValueError(f"input_is_complex contains unknown inputs: {sorted(unknown)}")
+            self.input_is_complex = dict.fromkeys(self.input_shape, False) | self.input_is_complex
 
         if self.primary_input_name in self.custom_scales:
             raise ValueError("custom_scales cannot override the primary pipeline input")
@@ -160,8 +178,14 @@ class HomomorphicPipeline:
         else:
             # A BuildArtifact holds the path of the zip build() wrote
             graph_bytes, tensors_bytes = self.load(getattr(artifact, "path", artifact))
-        graph = json.loads(graph_bytes)['pipeline_sections']
-        tensors = self.load_tensors(tensors_bytes)
+        pipeline_ir = json.loads(graph_bytes)
+        graph = pipeline_ir['pipeline_sections']
+        for index, name in enumerate(input_names):
+            if values[index].is_complex() and not pipeline_ir['input_is_complex'][name]:
+                raise ValueError(f"The pipeline expects real slots for input {name!r}.")
+            if pipeline_ir['input_is_complex'][name]:
+                values[index] = values[index].to(torch.complex128)
+        tensors = load_tensors(tensors_bytes)
 
         def resolve_data(section, path):
             node = graph[section]
@@ -170,11 +194,16 @@ class HomomorphicPipeline:
             data = tuple(tensors[ref] for ref in node['data_ref'])
             return data[0] if len(data) == 1 else data
 
-        return run_clear_graph(graph, values[0], dict(zip(input_names[1:], values[1:])), resolve_data,
-                               self.as_complex)
+        return run_clear_graph(graph, values[0], dict(zip(input_names[1:], values[1:])), resolve_data)
 
     def add_client_preprocessing_data(self, binary_data: bytes) -> None:
         self.client_preprocessing_data = binary_data
+
+    def _resolved_custom_n_slots(self, hom_params: HomParams) -> Dict[str, int]:
+        """Resolve the n_slots of every additional encrypted input to an int: its value in custom_n_slots, or the full
+        ring when it is left out or None. The trace and the serialized custom_n_slots both take it from here."""
+        return {name: resolve_n_slots(self.custom_n_slots.get(name), hom_params.internal_n)
+                for name in self.input_shape if name != self.primary_input_name}
 
     def _serialize_pipeline_sections(self, tensors, hom_params, shapes_only=False, on_leaf_op=None):
         """
@@ -195,6 +224,7 @@ class HomomorphicPipeline:
         enc_params = hom_params.ring_switch_params or hom_params
         active_rows, active_cols = (None, None) if shapes_only else init_active_rows_cols(hom_params)
         hom_input_names = list(inspect.signature(self.hom.forward).parameters)
+        n_slots = {self.primary_input_name: hom_params.n_slots, **self._resolved_custom_n_slots(hom_params)}
         # Without n_axis: it is resolved below, on the shape the homomorphic section receives.
         hom_inputs = [
             HomValue(
@@ -204,7 +234,8 @@ class HomomorphicPipeline:
                 active_cols=copy.deepcopy(active_cols),
                 pt_scale=self.custom_scales.get(name, hom_params.pt_scale),
                 custom_input_ref=None if name == self.primary_input_name else name,
-                n_slots=self.custom_n_slots.get(name, hom_params.n_slots),
+                n_slots=n_slots[name],
+                is_complex=self.input_is_complex[name],
             ) for name in hom_input_names
         ]
 
@@ -315,11 +346,13 @@ class HomomorphicPipeline:
                 n=2 ** first_op.log_n_subring,
                 pt_scale=hom_params.pt_scale,
                 decomposition_type=DecompositionType.BV,
-                n_slots=hom_params.n_slots,
+                n_slots=None if hom_params.n_slots_is_default else hom_params.n_slots,
             )
             hom_params.num_init_rows = 0
         else:
             hom_params.ring_switch_params = None
+        if hom_params.n_slots_is_default:
+            hom_params.n_slots = (hom_params.ring_switch_params or hom_params).internal_n
 
         needs_boot = ring_switch_input or any(op.OP_TYPE == HomOpType.Bootstrap for op in leaves)
         hom_params.boot_params = None
@@ -327,15 +360,15 @@ class HomomorphicPipeline:
             # the chain serves exactly the slot counts the pipeline bootstraps, which ops on the way may have changed
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
-                hom_params.real_boot, hom_params.slim_boot, self._bootstrap_slot_counts(hom_params), n=hom_params.n,
+                hom_params.slim_boot, self._bootstrap_slot_counts(hom_params), n=hom_params.n,
                 special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()))
         hom_params.mod_chain = ModulusChain(hom_params)
 
         tensors = {}
         attributes_dict = {
-            "as_complex":                    self.as_complex,
+            "input_is_complex":              self.input_is_complex,
             "custom_scales":                 self.custom_scales,
-            "custom_n_slots":                self.custom_n_slots,
+            "custom_n_slots":                self._resolved_custom_n_slots(hom_params),
             "primary_input_name":            self.primary_input_name,
             "input_shape":                   self.input_shape,
             "n_axis":                        self.n_axis,
@@ -371,17 +404,6 @@ class HomomorphicPipeline:
             graph_bytes = zf.read(_GRAPH_FILENAME)
             tensor_bytes = zf.read(_TENSORS_FILENAME)
         return graph_bytes, tensor_bytes
-
-    @staticmethod
-    def load_tensors(tensors_bytes: bytes) -> Dict[str, torch.Tensor]:
-        """The tensors `serialize` wrote, with the complex ones restored from their real views [..., 2], which the
-        header's metadata lists."""
-        tensors = safetensors_load(tensors_bytes)
-        header_len = int.from_bytes(tensors_bytes[:8], "little")
-        metadata = json.loads(tensors_bytes[8:8 + header_len]).get("__metadata__") or {}
-        for name in json.loads(metadata.get("complex_tensors", "[]")):
-            tensors[name] = torch.view_as_complex(tensors[name].contiguous())
-        return tensors
 
     def get_leaf_ops(
             self,

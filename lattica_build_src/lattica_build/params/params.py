@@ -20,6 +20,17 @@ def _is_power_of_two(x: int) -> bool:
     return x > 0 and (x & (x - 1)) == 0
 
 
+def resolve_n_slots(n_slots: int | None, internal_n: int) -> int:
+    """n_slots checked, None as the full ring (internal_n)."""
+    if n_slots is None:
+        return internal_n
+    if not (isinstance(n_slots, int) and _is_power_of_two(n_slots)):
+        raise ValueError(f"n_slots must be None or a positive power of two; got {n_slots!r}.")
+    if n_slots > internal_n:
+        raise ValueError(f"n_slots={n_slots} is larger than the {internal_n} available slots.")
+    return n_slots
+
+
 @dataclass(kw_only=True)
 class HomParams:
     n: int
@@ -33,8 +44,7 @@ class HomParams:
     # With a bootstrap: fresh ciphertexts hold this many pipeline rows, counted from the bottom of the chain (the
     # last pipeline rows), plus the bootstrap base. None: all the pipeline rows.
     num_init_rows: int | None = None
-    # Bootstrapping: real slots (one EvalMod) or complex; StC first (slim) or last.
-    real_boot: bool = True
+    # Bootstrapping: StC first (slim) or last. Slot types come from the pipeline trace.
     slim_boot: bool = False
     n_slots: int | None = None
 
@@ -100,23 +110,17 @@ class HomParams:
         if not isinstance(self.pt_scale, int) or self.pt_scale < 1:
             raise ValueError(f"pt_scale must be an int >= 1; got {self.pt_scale!r}.")
 
-        if self.n_slots is None:
-            self.n_slots = self.internal_n
-        else:
-            if not (isinstance(self.n_slots, int) and _is_power_of_two(self.n_slots)):
-                raise ValueError(
-                    f"n_slots must be None or a positive power of two; got {self.n_slots!r}.")
-            if self.n_slots > self.internal_n:
-                raise ValueError(
-                    f"n_slots={self.n_slots} is larger than the {self.internal_n} available slots.")
+        # Left out, n_slots is the full ring the input is encrypted in: serialize sets it again, as only the pipeline
+        # tells whether that is this ring or the small one of a ring switch
+        self.n_slots_is_default = self.n_slots is None
+        self.n_slots = resolve_n_slots(self.n_slots, self.internal_n)
 
         if not (self.num_init_rows is None or (isinstance(self.num_init_rows, int)
                                                and 0 <= self.num_init_rows <= len(self.full_q_list_precision))):
             raise ValueError(f"num_init_rows must be None or an int from 0 to the {len(self.full_q_list_precision)} "
                              f"pipeline rows; got {self.num_init_rows!r}.")
-        for name in ("real_boot", "slim_boot"):
-            if not isinstance(getattr(self, name), bool):
-                raise ValueError(f"{name} must be a bool; got {getattr(self, name)!r}.")
+        if not isinstance(self.slim_boot, bool):
+            raise ValueError(f"slim_boot must be a bool; got {self.slim_boot!r}.")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -134,7 +138,6 @@ class HomParams:
             "pt_scale": self.pt_scale,
             "bootstrapping": self.bootstrapping,
             "num_init_rows": self.num_init_rows,
-            "real_boot": self.real_boot,
             "slim_boot": self.slim_boot,
             "n_slots": self.n_slots,
             "consumption_order": self.consumption_order,
@@ -165,7 +168,7 @@ class HomParams:
         params = cls(**d)
         if bootstrapping:
             params.boot_params = BootstrappingParams(
-                params.real_boot, params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
+                params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
                 lcr_first_cts=boot_lcr_first_cts)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
