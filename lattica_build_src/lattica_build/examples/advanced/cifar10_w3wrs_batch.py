@@ -73,17 +73,17 @@ class BatchOps:
         self.logits_axis = HomUnsqueeze(dim=-2)
         self.merge_batch = HomReshape((batch, N_CLASSES))
         self.add_placing(batch)
-        self.gather = HomAxisSum(dim=0)
 
     def add_placing(self, batch):
-        """The ops that give each image's logits their own place in the result, before the sum over the images:
-        the period repeated over the result's slots, and a mask that keeps image b's copy."""
+        """The ops that give each image's logits their own place in the result and sum over the images: the period
+        repeated over the result's slots, a mask that keeps image b's copy, and the sum."""
         # BATCH periods, padded to a power of 2
         length = PERIOD * 2 ** (batch - 1).bit_length()
         self.repeat = HomPeriodicExtend(length)
         mask = torch.zeros(batch, length // PERIOD, PERIOD)
         mask[torch.arange(batch), torch.arange(batch), :N_CLASSES] = 1
         self.place = HomConstMul(dims=(batch, length)).set_data(mask.reshape(batch, length))
+        self.gather = HomAxisSum(dim=0)
 
     def stem_and_layer1(self, x: HomValue) -> HomValue:
         """The stem and layer 1 on the batch x, as two images per ciphertext until each activation splits them."""
