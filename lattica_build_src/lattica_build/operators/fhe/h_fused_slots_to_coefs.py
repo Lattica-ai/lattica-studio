@@ -79,6 +79,10 @@ class HomFusedSlotsToCoefs(HomOp):
     is at most the input map's values and the ring's slots. A tail in S1's basis gives, in place of its
     coefficient-encoded map, its map's slices evaluated at S1's points: slot o S + t holds output slice o's
     polynomial at z_t (_s1_basis_values), complex.
+    With guard_free, the tails read a dense map with the pixels zeroed that their convolutions move past a slice's end
+    (NjLayout.guard_pixels, of every conv tail), so the outputs' imaginary parts are zero in the ciphertext too. The
+    input may then hold two maps, a + i b in the slots, and the output holds each tail's map of a plus i times its map
+    of b: the op is linear over the complex numbers, and neither map writes on the other's part.
     Levels: one per S1 level and one for the tails; the output is at target_output_scale.
 
     Args:
@@ -91,17 +95,20 @@ class HomFusedSlotsToCoefs(HomOp):
         dense: The input map is in the dense NjLayout.
         padded_tails: The tails read a dense input, which must be in S1 order and fill the ring's slots, in the padded
             layout, which S1's first level moves it to. False: they read the map in the input's layout.
+        guard_free: The tails read a dense map without the pixels that would land on the guard, as above.
     """
 
     OP_TYPE = HomOpType.FusedSlotsToCoefs
 
     def __init__(self, tails: list[dict], s1_levels, input_order: str, target_output_scale: int, phases: int,
-                 pad: int = 1, dense: bool = False, padded_tails: bool = False) -> None:
+                 pad: int = 1, dense: bool = False, padded_tails: bool = False, guard_free: bool = False) -> None:
         super().__init__()
         if input_order not in ("natural", "s1"):
             raise ValueError(f"input_order must be 'natural' or 's1'; got {input_order!r}")
         if padded_tails and not (dense and input_order == "s1"):
             raise ValueError("padded_tails takes a dense input in S1 order")
+        if guard_free and (not dense or padded_tails):
+            raise ValueError("guard_free is for tails that read a dense map in the dense layout")
         if any(not isinstance(level, int) or level < 1 for level in s1_levels):
             raise ValueError(f"s1_levels must be positive ints; got {s1_levels!r}")
         for tail in tails:
@@ -118,6 +125,7 @@ class HomFusedSlotsToCoefs(HomOp):
         self.pad = pad
         self.dense = dense
         self.padded_tails = padded_tails
+        self.guard_free = guard_free
 
     def _tail_tensors(self, data) -> list[tuple[dict, tuple[torch.Tensor, ...]]]:
         """Each tail with its tensors: (weight, bias) for a conv, (scale,) for a scale."""
@@ -194,6 +202,10 @@ class HomFusedSlotsToCoefs(HomOp):
         read = self._tails_layout(layout)
         # a dense map's read past a row's end lands py image rows down
         py = SUB * SUB * read.phases // read.slice_size
+        if self.guard_free:
+            for tail, tensors in self._tail_tensors(data):
+                if tail["kind"] == "conv":
+                    x = x * ~read.guard_pixels(tensors[0].shape[-1], tail["stride"]).to(x.device)
         for (tail, tensors), output in zip(self._tail_tensors(data), self._output_layouts(read, data)):
             if tail.get("s1_basis"):
                 if output.slice_size != read.slice_size:
@@ -249,4 +261,9 @@ class HomFusedSlotsToCoefs(HomOp):
         layout = NjLayout.of_size(values.shape[-1], self.phases, self.pad, self.dense)
         if self.input_order == "s1":
             values = bit_reverse_slices(values, layout.slice_size)
+        if self.guard_free and values.is_complex():
+            # two maps, a + i b: the tails' outputs for a plus i times their outputs for b
+            first, second = (self._apply_tails(layout.unpack(part), layout, self._data())
+                             for part in (values.real, values.imag))
+            return first + 1j * second
         return self._apply_tails(layout.unpack(values), layout, self._data())

@@ -1,5 +1,6 @@
 import itertools
 import json
+import math
 import pickle
 import random
 from pathlib import Path
@@ -937,6 +938,33 @@ def test_fused_slots_to_coefs_maps_hold_at_least_two_slices():
         short.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
     with pytest.raises(ValueError, match="power of two"):
         NjLayout(1, 3)
+
+
+@pytest.mark.parametrize("kernel, stride, phases", [(3, 2, 2), (5, 1, 1), (3, 1, 2)])
+def test_fused_slots_to_coefs_guard_free_gives_slices_without_a_guard(kernel, stride, phases):
+    """A conv tail in S1's basis gives each output slice's polynomial at S1's points, with what the conv moved onto
+    the guard as the imaginary parts of its coefficients. With guard_free the coefficients are real; without it they
+    are not."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import NjLayout
+
+    torch.manual_seed(0)
+    channels = 2
+    layout = NjLayout(channels, phases, dense=True)
+    values = layout.pack(torch.randn(channels, layout.height, layout.width, dtype=torch.float64))
+    weight = torch.randn(stride * channels, channels, kernel, kernel, dtype=torch.float64)
+    size = NjLayout(stride * channels, phases // stride, dense=True).slice_size
+    exponents = torch.tensor([pow(5, t, 4 * size) for t in range(size)], dtype=torch.float64)
+    # powers[k, t] = z_t**k at S1's points z_t: a slice's values are its coefficients times powers
+    powers = torch.exp(2j * math.pi * exponents / (4 * size))[None, :] ** torch.arange(size)[:, None]
+    guard = {}
+    for guard_free in (True, False):
+        op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": stride, "s1_basis": True}], (1,), "natural", 2 ** 30,
+                                  phases, dense=True, guard_free=guard_free)
+        op.set_data(weight, torch.zeros(stride * channels, dtype=torch.float64))
+        coefficients = torch.linalg.solve(powers.T, op.forward_clear(values).reshape(-1, size).T)
+        guard[guard_free] = coefficients.imag.abs().max()
+    assert guard[True] < 1e-9 < 1e-3 < guard[False]
 
 
 def test_fused_slots_to_coefs_clear_takes_fewer_channels_than_the_map_holds():
