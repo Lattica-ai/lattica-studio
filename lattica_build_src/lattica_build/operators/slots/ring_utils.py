@@ -15,6 +15,7 @@ import torch
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
+from lattica_build.params.shape_tracing import has_zero_padding
 
 
 class SlotOp(HomOp):
@@ -26,11 +27,11 @@ class SlotOp(HomOp):
     internal_n: int | None = None
 
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
-        """The input's slot axis takes no zero padding: it holds n_slots values, or whole rings when n_slots is
-        internal_n. Then the operator's own inference, `infer_slot_output_shape`."""
+        """The input's slot axis takes no zero padding and no repeats: it holds n_slots values, or whole rings when
+        n_slots is internal_n. Then the operator's own inference, `infer_slot_output_shape`."""
         length = input.tensor_shape[input.n_axis]
-        whole_rings = input.n_slots == internal_n and length % internal_n == 0
-        if length != input.n_slots and not whole_rings:
+        repeats = input.n_slots < min(length, internal_n)
+        if has_zero_padding(input, internal_n) or repeats:
             raise ValueError(f"{type(self).__name__} takes no padded input: a slot axis of n_slots={input.n_slots} "
                              f"values, or of whole rings when n_slots is internal_n={internal_n}: got {length}")
         return self.infer_slot_output_shape(input, internal_n, **kwargs)
@@ -49,6 +50,13 @@ def input_layout(op: SlotOp, x: torch.Tensor) -> tuple[HomValue, int]:
     return op.input_value, op.internal_n
 
 
+def repeat_axis(x: torch.Tensor, length: int, dim: int) -> torch.Tensor:
+    """`x` with axis `dim` repeated to `length` values, a multiple of the axis's size."""
+    repeats = [1] * x.dim()
+    repeats[dim] = length // x.shape[dim]
+    return x.repeat(repeats)
+
+
 def to_ring(x: torch.Tensor, value: HomValue, internal_n: int) -> torch.Tensor:
     """`x` as encryption lays it out: the slot axis moved last and split into (rings, internal_n)."""
     if tuple(x.shape) != value.tensor_shape:
@@ -57,8 +65,7 @@ def to_ring(x: torch.Tensor, value: HomValue, internal_n: int) -> torch.Tensor:
     x = x.movedim(value.n_axis, -1)
     if length <= value.n_slots or value.n_slots < internal_n:
         period = torch.nn.functional.pad(x[..., :value.n_slots], (0, max(value.n_slots - length, 0)))
-        ring = period.repeat(*([1] * (x.dim() - 1)), internal_n // value.n_slots)
-        return ring.unsqueeze(-2)
+        return repeat_axis(period, internal_n, -1).unsqueeze(-2)
     rings = -(-length // internal_n)
     x = torch.nn.functional.pad(x, (0, rings * internal_n - length))
     return x.unflatten(-1, (rings, internal_n))

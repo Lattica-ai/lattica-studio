@@ -8,12 +8,15 @@ from unittest import SkipTest
 import torch
 import pytest
 
+from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_op_tracer import Tracer
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.operators.arithmetic.h_add import HomAdd
+from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
+from lattica_build.operators.arithmetic.h_sub import HomSub
 from lattica_build.operators.client_ops import Clamp, Softmax
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
@@ -21,19 +24,23 @@ from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.polynomials.h_poly_indicator import HomHermiteIndicator
+from lattica_build.operators.polynomials.h_square import HomSquare
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.operators.shape.h_slice import HomSlice
 from lattica_build.operators.shape.h_squeeze import HomSqueeze
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
 from lattica_build.operators.slots.h_conj import HomConj
 from lattica_build.operators.slots.h_expand import HomExpand
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
 from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.params import HomParams
+from lattica_build.params.shape_tracing import has_zero_padding
 from lattica_build.serialization.clear_execution import run_clear_section
 
 
@@ -121,6 +128,36 @@ def test_expand_clear_takes_a_padded_slot_axis(axis):
     result, internal_n = _slot_op_clear(HomExpand(expand_axis=axis), x, 4)
     expected = x[:, None].expand(3, internal_n)
     torch.testing.assert_close(result, expected.T if axis == 1 else expected)
+
+
+def test_periodic_extend_clear_repeats_the_padded_period():
+    """3 values in a period of 4, repeated to 8: the period's zero padding repeats with the values."""
+    x = torch.tensor([2., 3., 5.])
+    result, _ = _slot_op_clear(HomPeriodicExtend(8), x, 4)
+    torch.testing.assert_close(result, torch.tensor([2., 3., 5., 0., 2., 3., 5., 0.]))
+
+
+def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
+    """Without a length the client fills the small ring's 2^5 slots and hom its own n/2. client_post repeats rows, up
+    to more than the ring's slots."""
+    x = torch.arange(8.).reshape(2, 4)
+    pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
+                                   hom=SequentialHomOp(HomRingSwitch(log_n_subring=6), HomPeriodicExtend()),
+                                   client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(2, 4))
+    for n in (2**7, 2**8):
+        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=64, num_special_primes=6)
+        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
+
+
+@pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (False, 0, 8),
+                                                    (False, None, 0), (False, None, 6), (False, None, 256)])
+def test_periodic_extend_rejects(in_client, dim, length):
+    """A client section without dim, hom with one, and a length that is 0, no multiple of 4, or over the 128 slots."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
+    op = HomPeriodicExtend(length, dim)
+    sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
+    with pytest.raises(ValueError, match='PeriodicExtend'):
+        HomomorphicPipeline(**sections, input_shape=(4,)).serialize(params)
 
 
 def test_serialized_clear_execution_expands_to_ring_size():
@@ -242,6 +279,19 @@ def test_polynomial_clear_prepends_coefficient_batch_dimensions():
     torch.testing.assert_close(op(x), torch.stack((x, 2 * x.square() - 1)))
 
 
+def test_polynomial_elementwise_takes_each_elements_own_polynomial():
+    """Coefficients per row, shared along the row (a size-1 axis): row 0 evaluates x, row 1 2*x**2 - 1. The traced
+    pipeline gives the same."""
+    x = torch.tensor([[0., .25, -.5], [.5, 1., -1.]], dtype=torch.float64)
+    op = HomPolyEvalElementwise(dims=(2, 1, 3)).set_data(
+        torch.tensor([[[0., 1., 0.]], [[0., 0., 1.]]], dtype=torch.float64))
+    expected = torch.stack((x[0], 2 * x[1].square() - 1))
+    torch.testing.assert_close(op(x), expected)
+    pipeline = HomomorphicPipeline(hom=op, input_shape=(2, 3))
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), expected)
+
+
 @pytest.mark.parametrize("num_bins", [4, 8])
 def test_hermite_indicator_is_exact_and_flat_at_the_points(num_bins):
     op = HomHermiteIndicator(num_bins, left=0, right=2)
@@ -356,6 +406,103 @@ def test_sum_slots_output_period():
     assert HomSumSlots(nb_cols=512).infer_output_shape(value, internal_n=4096).n_slots == 512
 
 
+def test_sum_slots_rejects_a_slot_axis_not_a_multiple_of_nb_cols():
+    """Without reduce_output, 28 values summed 8 apart would end in the middle of a period of the output."""
+    value = HomValue(tensor_shape=(28,), n_axis=0, n_slots=32)
+    with pytest.raises(ValueError, match=r'HomSumSlots with reduce_output=False takes a slot axis of at most nb_cols=8 '
+                                         r'values or a multiple of nb_cols: got 28'):
+        HomSumSlots(nb_cols=8, reduce_output=False).infer_output_shape(value, internal_n=128)
+
+
+class _CombinedWithSumOfSquares(HomOp):
+    """x combined with its squares summed nb_cols apart and kept on its slot axis (period nb_cols, a level below x),
+    then summed."""
+
+    def __init__(self, combine: HomOp, sum_first: bool, nb_cols: int = 1):
+        super().__init__()
+        self.square, self.combine, self.sum_first = HomSquare(), combine, sum_first
+        self.sum_kept = HomSumSlots(nb_cols=nb_cols, reduce_output=False)
+        self.total = HomSumSlots()
+
+    def forward(self, x):
+        squares = self.sum_kept(self.square(x))
+        return self.total(self.combine(squares, x) if self.sum_first else self.combine(x, squares))
+
+
+@pytest.mark.parametrize('sum_first', [False, True], ids=['x_first', 'sum_first'])
+@pytest.mark.parametrize('combine, length', [(HomMul, 32), (HomAdd, 32), (HomMul, 28)],
+                         ids=['mul', 'add', 'mul-padded'])
+def test_binary_op_output_takes_the_longer_period(combine, length, sum_first):
+    """A period-1 value combined with a 32-slot one has period 32, in either order and at either level: the SumSlots
+    after it sums all 32. A product keeps the zero padding of 28 values."""
+    x = torch.rand(length, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
+    result, _ = _slot_op_clear(_CombinedWithSumOfSquares(combine(), sum_first), x, 32)
+    squares = (x ** 2).sum()
+    expected = (x * squares).sum() if combine is HomMul else (x + squares).sum()
+    torch.testing.assert_close(result, expected.reshape(1))
+
+
+class _TimesSquaresSummedOverRows(HomOp):
+    """x of shape (3, 32) times its squares summed over axis 0 (shape (32,), a level below x), then summed."""
+
+    def __init__(self, squares_first: bool):
+        super().__init__()
+        self.square, self.mul, self.total = HomSquare(axis_sum=0), HomMul(), HomSumSlots()
+        self.squares_first = squares_first
+
+    def forward(self, x):
+        squares = self.square(x)
+        return self.total(self.mul(squares, x) if self.squares_first else self.mul(x, squares))
+
+
+@pytest.mark.parametrize('squares_first', [False, True], ids=['x_first', 'squares_first'])
+def test_binary_op_output_keeps_the_broadcast_shape(squares_first):
+    """The product stays (3, 32) though the lower input is (32,): the SumSlots after it reads that shape."""
+    x = torch.rand(3, 32, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
+    result, _ = _slot_op_clear(_TimesSquaresSummedOverRows(squares_first), x, 32)
+    torch.testing.assert_close(result, (x * (x ** 2).sum(0)).sum(-1, keepdim=True))
+
+
+@pytest.mark.parametrize('combine, verb, length, n_slots', [
+    (HomAdd, 'add', 28, 32), (HomAdd, 'add', 300, 128), (HomSub, 'subtract', 28, 32),
+], ids=['add-sub_ring', 'add-last_ring', 'sub-sub_ring'])
+def test_add_rejects_a_period_1_value_on_zero_padding(combine, verb, length, n_slots):
+    """28 values in a 32-slot period, or 300 over rings of 128: a value in every slot would fill the padding."""
+    x = torch.rand(length, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
+    with pytest.raises(ValueError, match=rf'Cannot {verb} ciphertexts of periods \(n_slots\) {n_slots} and 1 '
+                                         rf'with {length} values on the slot axis'):
+        _slot_op_clear(_CombinedWithSumOfSquares(combine(), sum_first=False), x, n_slots)
+
+
+def test_const_add_rejects_a_shorter_period_on_zero_padding():
+    """24 values summed 8 apart and kept (n_slots 8, repeated over the ring), plus a 24-value constant: the result has
+    n_slots internal_n, and the repeats of the sums would fill its zero padding."""
+    x = torch.rand(24, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
+    const_add = HomConstAdd(dims=(24,))
+    const_add.set_data(torch.rand(24, dtype=torch.float64, generator=torch.Generator().manual_seed(1)))
+    with pytest.raises(ValueError, match=r'Cannot add a constant to a ciphertext of period \(n_slots\) 8 with 24 '
+                                         r'values on the slot axis'):
+        _slot_op_clear(SequentialHomOp(HomSumSlots(nb_cols=8, reduce_output=False), const_add), x, 32)
+
+
+@pytest.mark.parametrize('length, n_slots, padded', [
+    (28, 32, True), (32, 32, False),                            # fewer values than the period
+    (28, 8, False),                                             # repeats of a shorter period
+    (256, 128, False), (300, 128, True),                        # whole rings, the last one full or not
+    (261, 32, True), (300, 32, False),                          # a shorter period: 5 or 44 values in the last ring
+])
+def test_has_zero_padding(length, n_slots, padded):
+    value = HomValue(tensor_shape=(length,), n_axis=0, n_slots=n_slots)
+    assert has_zero_padding(value, internal_n=128) is padded
+
+
+def test_binary_op_rejects_periods_neither_equal_nor_1():
+    x = torch.rand(32, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
+    with pytest.raises(ValueError, match=r'Cannot combine ciphertexts of periods \(n_slots\) 2, 32: the periods must '
+                                         r'be equal, or one of them 1'):
+        _slot_op_clear(_CombinedWithSumOfSquares(HomMul(), sum_first=False, nb_cols=2), x, 32)
+
+
 def test_clear_execution_does_not_trace():
     tensors = {}
     with Tracer(tensors) as tracer:
@@ -368,27 +515,14 @@ def test_clear_execution_does_not_trace():
 
 
 def test_mnist_composite_example_predicts_known_digits():
+    """The example's clear model on the MNIST test set."""
     from lattica_build.examples.advanced import mnist_fc
 
-    examples_data = (
-        Path(__file__).resolve().parents[1]
-        / "lattica_build/examples/advanced/data"
-    )
-    batch_path = examples_data / "mnist_test_batch.pt"
-    if not batch_path.exists():
-        raise SkipTest("MNIST test fixture is not available")
-
-    batch = torch.load(batch_path, weights_only=True, map_location="cpu")
-    images = batch["images"]
-    labels = batch["labels"]
-    sample_indices = torch.randperm(images.shape[0])[:mnist_fc.BATCH]
-    images = images[sample_indices]
-    labels = labels[sample_indices]
-
-    pipeline = mnist_fc.Pipeline()
-    predictions = pipeline.build_pipeline().forward_clear(images, hom_params=pipeline.build_params()).argmax(dim=-1)
+    images, labels = mnist_fc.load_test_set()
+    example = mnist_fc.Pipeline(batch_size=len(labels))
+    predictions = example.build_pipeline().forward_clear(images, hom_params=example.build_params()).argmax(dim=-1)
     accuracy = (predictions == labels).float().mean()
-    assert accuracy >= 0.95, f"clear MNIST accuracy was only {accuracy.item():.1%}"
+    assert accuracy >= 0.97, f"clear MNIST accuracy was only {accuracy.item():.2%}"
 
 
 def test_forward_clear_runs_a_built_artifact_without_serializing(tmp_path, monkeypatch):
@@ -400,7 +534,7 @@ def test_forward_clear_runs_a_built_artifact_without_serializing(tmp_path, monke
     example = mnist_fc.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    x = torch.rand(mnist_fc.INPUT_SHAPE) * 255
+    x = torch.rand(example.input_shape)
     expected = pipeline.forward_clear(x, hom_params=params)
 
     artifact = build(pipeline, params, tmp_path / "mnist.zip")
@@ -422,7 +556,7 @@ def test_forward_clear_uses_the_artifact_over_hom_params(tmp_path, monkeypatch):
     example = mnist_fc.Pipeline()
     pipeline = example.build_pipeline()
     params = example.build_params()
-    x = torch.rand(mnist_fc.INPUT_SHAPE)
+    x = torch.rand(example.input_shape)
     expected = pipeline.forward_clear(x, hom_params=params)
     artifact = build(pipeline, params, tmp_path / "mnist.zip")
 
@@ -593,3 +727,27 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     halves = HomSplitRealImag()(conv(packed))
     expected = torch.nn.functional.conv2d(maps, weight, stride=stride, padding=1)
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
+
+
+def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
+    pipeline = HomomorphicPipeline(
+        hom=SequentialHomOp(Bootstrap(), HomCombineRealImag(), Bootstrap(), HomSplitRealImag(), Bootstrap()),
+        input_shape=(2, 32), n_axis=-1)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, num_special_primes=3, n_slots=32)
+    artifact = pipeline.serialize(params)
+    nodes = json.loads(artifact[0])['pipeline_sections']['hom']['child_ops']
+    assert [node['output']['is_complex'] for node in nodes] == [False, True, True, False, False]
+    x = torch.arange(64, dtype=torch.float64).reshape(2, 32) / 64
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), 2 * x)
+
+
+def test_combine_preserves_complex_inputs_in_trace_and_clear_execution():
+    pipeline = HomomorphicPipeline(hom=HomCombineRealImag(), input_shape=(2, 8), input_is_complex=True)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    artifact = pipeline.serialize(params)
+    assert json.loads(artifact[0])['pipeline_sections']['hom']['output']['is_complex']
+    real = torch.arange(16, dtype=torch.float64).reshape(2, 8)
+    x = real + .5j * real.flip(-1)
+    expected = x[0] + 1j * x[1]
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), expected)

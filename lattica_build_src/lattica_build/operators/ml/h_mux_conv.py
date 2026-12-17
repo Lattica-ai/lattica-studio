@@ -11,6 +11,7 @@ import torch
 
 from lattica_build.base_classes.hom_value import HomValue, to_neg_axis
 from lattica_build.operators.ml.h_conv import HomConvBase
+from lattica_build.operators.slots.ring_utils import repeat_axis
 from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
@@ -18,6 +19,11 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 def next_pow2(x: int) -> int:
     """The smallest power of 2 >= x (1 for x <= 1)."""
     return 1 << (max(int(x), 1) - 1).bit_length()
+
+
+def _as_plaintext_tensor(value) -> torch.Tensor:
+    dtype = torch.complex128 if torch.as_tensor(value).is_complex() else torch.float64
+    return torch.as_tensor(value, dtype=dtype)
 
 
 @dataclass(frozen=True)
@@ -67,10 +73,10 @@ class MuxLayout:
 
     def pack(self, x) -> torch.Tensor:
         """A (C, H, W) map as the slot vector a client encrypts."""
-        x = torch.as_tensor(x, dtype=torch.float64)
+        x = _as_plaintext_tensor(x)
         assert tuple(x.shape) == (self.channels, self.height, self.width), (
             f"pack expects {(self.channels, self.height, self.width)}, got {tuple(x.shape)}")
-        vec = torch.zeros(self.n_slots, dtype=torch.float64)
+        vec = x.new_zeros(self.n_slots)
         vec[self.slot_map()] = x
         return vec
 
@@ -157,6 +163,7 @@ class HomMuxConv(HomConvBase):
                                         rows_budget=None, op_scale_up=None)
 
     def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomMuxConv":
+        self._validate_parameters(weight, bias)
         assert tuple(weight.shape) == self.kernel_shape, (
             f"mux conv weight should be {self.kernel_shape}, got {tuple(weight.shape)}")
         if not self.bias:
@@ -174,11 +181,11 @@ class HomMuxConv(HomConvBase):
         pack into the output's slots."""
         input_layout, output_layout = self._layouts()
         if input.shape[-1] < input_layout.n_slots:
-            input = input.repeat(*([1] * (input.dim() - 1)), input_layout.n_slots // input.shape[-1])
+            input = repeat_axis(input, input_layout.n_slots, -1)
         batch = input.shape[:-1]
         x = input_layout.unpack(input.reshape(-1, input.shape[-1]))
         y = self._clear_conv2d(x, stride=self.stride, padding=self.padding)
-        out = torch.zeros(y.shape[0], output_layout.n_slots, dtype=input.dtype, device=input.device)
+        out = input.new_zeros((y.shape[0], output_layout.n_slots))
         out[:, output_layout.slot_map()] = y
         return out.reshape(*batch, out.shape[-1])
 

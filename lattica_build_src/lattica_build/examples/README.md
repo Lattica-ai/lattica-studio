@@ -70,7 +70,7 @@ These modules live under `lattica_build.examples.advanced`.
 | `linear` | A linear layer with explicit weight and bias data |
 | `branching` | Branch/rejoin topology with a comparison |
 | `sharpen` | Grouped convolution for image sharpening |
-| `mnist_fc` | Reshape, two FC layers, square, and client softmax |
+| `mnist_fc` | A batch of images: client normalization, crop and average; two FC layers with a square; client softmax |
 | `projection` | A language model's 4096-wide projection, with the weight kept as coefficients (`pack_at_apply`) |
 | `bootstrap` | Two bootstrapping operations |
 | `bitonic_sort` | Composite compare/exchange stages with bootstrapping |
@@ -79,6 +79,9 @@ These modules live under `lattica_build.examples.advanced`.
 
 `resnet20` downloads a pretrained model when its pipeline is built. All basic
 examples are self-contained.
+
+`mnist_fc.load_test_set` downloads the MNIST test set into `torch.hub`'s cache
+the first time it is called.
 
 ## Use the Python API
 
