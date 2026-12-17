@@ -1,4 +1,5 @@
 import json
+import math
 
 import numpy as np
 import pytest
@@ -9,6 +10,8 @@ from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
+from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
+from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
@@ -22,9 +25,30 @@ def test_chain_serves_the_slot_counts_the_pipeline_bootstraps():
     pipeline = HomomorphicPipeline(hom=SequentialHomOp(HomSumSlots(nb_cols=32), Bootstrap()), input_shape=(2 ** 15,))
     params = HomParams(n=2 ** 16, full_q_list_precision=((60,),) * 4, pt_scale=2 ** 40, num_special_primes=7)
     pipeline.serialize(params)
-    expected = BootstrappingParams.for_slot_counts(params.real_boot, params.slim_boot, {32}, n=params.n)
+    expected = BootstrappingParams.for_slot_counts(params.slim_boot, {32}, n=params.n)
     loaded = HomParams.from_dict(params.to_dict())
     assert (loaded.boot_params.dft_levels, loaded.boot_params.cts_scale) == (expected.dft_levels, expected.cts_scale)
+
+
+def _full_ring_params(n_slots=None):
+    return HomParams(n=2 ** 16, full_q_list_precision=((60, 30), (30,)), pt_scale=2 ** 30, sk_hw=1024,
+                     num_special_primes=6, n_slots=n_slots)
+
+
+def test_default_n_slots_is_the_full_ring_the_input_is_encrypted_in():
+    """The small ring's 2^10 slots with a ring switch, and the ring's 2^15 when the same params then serialize a
+    pipeline without one."""
+    params = _full_ring_params()
+    HomomorphicPipeline(hom=HomRingSwitch(log_n_subring=11), input_shape=(32,)).serialize(params)
+    assert (params.n_slots, params.ring_switch_params.n_slots) == (2 ** 10, 2 ** 10)
+    HomomorphicPipeline(hom=HomModSwitch(), input_shape=(32,)).serialize(params)
+    assert params.n_slots == 2 ** 15
+
+
+def test_given_n_slots_larger_than_the_small_ring_raises():
+    pipeline = HomomorphicPipeline(hom=HomRingSwitch(log_n_subring=11), input_shape=(32,))
+    with pytest.raises(ValueError, match="n_slots=32768 is larger than the 1024 available slots"):
+        pipeline.serialize(_full_ring_params(n_slots=2 ** 15))
 
 
 def test_serialize_records_the_consumption_order_with_row_budgets():
@@ -80,8 +104,8 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     CtS level's keys, every slot count's split has the chain's number of DFT levels, and every slot count's first CtS
     level has at most LCR_MAX_TERMS terms (its diagonals times the SubSum trace's rotations). to_dict carries the
     choice."""
-    plain = BootstrappingParams.for_slot_counts(True, False, slot_counts, n=n)
-    boot = BootstrappingParams.for_slot_counts(True, False, slot_counts, n=n, special_bits=special_bits)
+    plain = BootstrappingParams.for_slot_counts(False, slot_counts, n=n)
+    boot = BootstrappingParams.for_slot_counts(False, slot_counts, n=n, special_bits=special_bits)
     assert boot.lcr_first_cts == lcr and not plain.lcr_first_cts
     assert len(boot.cts_q_list_precision) == len(plain.cts_q_list_precision) - int(lcr)
     params = HomParams(n=n, full_q_list_precision=((30,),) + ((60, 30),) * 3, pt_scale=2 ** 30, num_special_primes=3,
@@ -93,6 +117,26 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert back.boot_params.lcr_first_cts == lcr
 
 
+def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
+    """The 2**15-slot level-conserving chain: the three double angles drop the primes of EvalMod's last two
+    words (7 rows for 8 levels), and every row's modulus stays below 2**62 (WORD_LIMIT_BITS), the double angles' and
+    the StC's two-prime 62-bit words included."""
+    boot = BootstrappingParams.for_slot_counts(False, {2 ** 15}, n=2 ** 16, special_bits=9 * 61)
+    params = HomParams(n=2 ** 16, full_q_list_precision=((60, 30),) * 5, pt_scale=2 ** 30, num_special_primes=9)
+    params.boot_params = boot
+    chain = ModulusChain(params)
+    assert len(chain.section_rows["boot_eval"]) == 7
+    assert all(math.prod(primes) < 2 ** 62 for primes in chain.factors_per_row)
+    assert all(math.prod(chain.factors_per_row[row]) > 2 ** 61.9 for row in chain.section_rows["boot_stc"])
+
+
+def test_a_chain_row_wider_than_the_word_limit_is_refused():
+    """A 63-bit row, two primes just above 2**31 and 2**32, has a modulus above the kernels' limit of 2**62."""
+    params = HomParams(n=2 ** 14, full_q_list_precision=((63, 32),), pt_scale=2 ** 30, num_special_primes=1)
+    with pytest.raises(ValueError, match="at most 62 bits"):
+        ModulusChain(params)
+
+
 @pytest.mark.parametrize("slim_boot, q_list", [
     (False, ((60, 30),) * 3 + ((30,),)), (False, ((40,),) * 4), (True, ((40,),) * 4)],
     ids=["two_prime_rows", "one_prime_rows", "slim"])
@@ -101,7 +145,7 @@ def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_b
     CtS, EvalMod and StC rescale within their own rows, then the pipeline's ops within any. SLIM's input holds the
     pipeline's rows, the StC's and q0, and the pipeline's ops, then the StC, consume theirs before ModRaise. Each
     drop is of the first active row, and each phase consumes exactly its sections' rows."""
-    boot = BootstrappingParams.for_slot_counts(True, slim_boot, {2 ** 15}, n=2 ** 16)
+    boot = BootstrappingParams.for_slot_counts(slim_boot, {2 ** 15}, n=2 ** 16)
     params = HomParams.from_dict({**HomParams(n=2 ** 16, full_q_list_precision=q_list, pt_scale=2 ** 30,
                                               num_special_primes=7, slim_boot=slim_boot, n_slots=2 ** 15).to_dict(),
                                   'bootstrapping': True, 'boot_dft_levels': boot.dft_levels,

@@ -31,12 +31,14 @@ from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.ml.h_mux_conv import HomMuxConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.operators.shape.h_slice import HomSlice
 from lattica_build.operators.shape.h_squeeze import HomSqueeze
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
 from lattica_build.operators.slots.h_expand import HomExpand
-from lattica_build.operators.slots.h_conj import HomConj
+from lattica_build.operators.slots.h_conj import HomAddConj, HomConj
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
 from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
@@ -46,10 +48,10 @@ from lattica_build.operators.slots.ring_utils import SlotOp
 
 _BUILD_LEAVES = {cls.OP_TYPE: cls for cls in (
     HomAdd, HomAxisSum, HomConstAdd, HomConstMul, HomMul, Clamp, Softmax,
-    Bootstrap, HomModSwitch, HomRingSwitch, HomConv, HomMatMul, HomPolyEvalBase,
+    Bootstrap, HomModSwitch, HomRingSwitch, HomConv, HomMatMul, HomPolyEvalBase, HomPolyEvalElementwise,
     HomReshape, HomSlice, HomSqueeze, HomUnsqueeze, HomExpand, HomRotateSum,
-    HomRunningSum, HomSumSlots, HomConj, HomMuxConv, HomRotateSumElementwise,
-    HomCombineRealImag, HomSplitRealImag,
+    HomRunningSum, HomSumSlots, HomConj, HomAddConj, HomMuxConv, HomRotateSumElementwise,
+    HomCombineRealImag, HomSplitRealImag, HomPeriodicExtend,
 )}
 
 
@@ -128,7 +130,7 @@ def _check_shape(result: torch.Tensor, traced: Mapping[str, Any] | None, path: t
 
 
 def run_clear_graph(graph: Mapping[str, Any], primary: torch.Tensor, custom: Mapping[str, torch.Tensor],
-                    resolve_data: Callable[[PipeSec, tuple[int, ...]], Any], as_complex: bool) -> torch.Tensor:
+                    resolve_data: Callable[[PipeSec, tuple[int, ...]], Any]) -> torch.Tensor:
     """Evaluate the traced sections of a pipeline (its serialized ``pipeline_sections``) on clear tensors.
 
     ``resolve_data(section, path)`` returns the data of the leaf at ``path`` (child indices, as in
@@ -148,6 +150,8 @@ def run_clear_graph(graph: Mapping[str, Any], primary: torch.Tensor, custom: Map
                                      f"has shape {tuple(result.shape)}; expected {shape}.")
                 inputs.extend(custom[name] for name in names[1:])
             result = run_clear_section(graph[section], inputs, lambda path, s=section: resolve_data(s, path))
-            if section == PipeSec.HOM and not as_complex:
-                result = result.real
+            if section == PipeSec.HOM:
+                output = graph[section].get('output') or graph[section]['body_output']
+                if not output['is_complex']:
+                    result = result.real
     return result
