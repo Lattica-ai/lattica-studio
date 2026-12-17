@@ -19,6 +19,8 @@ class HomConstMul(HomOp):
         with_modswitch: Whether to apply optional post-op modswitch.
         rows_budget: Optional allowed modulus rows for modswitch inference.
         pt_scale: Plaintext scale-up contributed by the constant.
+        target_output_scale: Optional plaintext scale of the output, in place of
+            `pt_scale`: the constant is scaled up so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.ConstMul
@@ -29,12 +31,14 @@ class HomConstMul(HomOp):
         with_modswitch: bool = True,
         rows_budget: Sequence[int] | None = None,
         pt_scale: int = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
         self.dims = dims
         self.with_modswitch = with_modswitch
         self.rows_budget = rows_budget
         self.pt_scale = pt_scale
+        self.target_output_scale = target_output_scale
 
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         """Infer output shape from broadcasting `input` with constant dims, and its period as packed."""
@@ -54,6 +58,7 @@ class HomConstMul(HomOp):
             with_modswitch=self.with_modswitch,
             rows_budget=self.rows_budget,
             op_scale_up=self.pt_scale,
+            target_output_scale=self.target_output_scale,
         )
 
     def forward_clear(self, input):

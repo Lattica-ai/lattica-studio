@@ -15,13 +15,19 @@ class HomRingSwitch(HomOp):
     Args:
         log_n_subring: Log dimension of the subring where the input ciphertext
             is encrypted. Defaults to the smallest secure subring, 2**11.
+        target_output_scale: Optional output plaintext scale override.
     """
 
     OP_TYPE = HomOpType.RingSwitch
 
-    def __init__(self, log_n_subring: int = DEFAULT_LOG_N_SUBRING) -> None:
+    def __init__(
+        self,
+        log_n_subring: int = DEFAULT_LOG_N_SUBRING,
+        target_output_scale: int | None = None,
+    ) -> None:
         super().__init__()
         self.log_n_subring = log_n_subring
+        self.target_output_scale = target_output_scale
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         return input.make_copy()
@@ -32,8 +38,8 @@ class HomRingSwitch(HomOp):
         hom_params=None,
         **kwargs,
     ) -> HomValue:
-        """Refresh level state after switch while preserving input pt-scale."""
+        """Refresh level state after switch and optionally override the output pt-scale."""
         # The switch bootstraps the sub-ring ciphertext, so level consumption restarts
-        # from the refreshed chain. The bootstrap targets the input scale, so pt_scale
-        # carries over unchanged.
-        return init_levels_after_bootstrap(input, hom_params)
+        # from the refreshed chain. The bootstrap targets target_output_scale, or the
+        # input scale when it is None.
+        return init_levels_after_bootstrap(input, hom_params, self.target_output_scale)

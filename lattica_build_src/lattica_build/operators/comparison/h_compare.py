@@ -33,6 +33,8 @@ class HomCompare(HomOp):
         right: Upper bound of the expected input domain.
         tol: Numerical tolerance forwarded to polynomial stages.
         rows_budget: Optional allowed modulus rows for internal modswitch.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            of the last polynomial stage are scaled so that the output lands on it.
     """
 
     def __init__(
@@ -43,6 +45,7 @@ class HomCompare(HomOp):
         right: float = 1.0,
         tol: float = 1e-8,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
         # comp(u,v) = (sgn(u-v)+1)/2
@@ -55,6 +58,7 @@ class HomCompare(HomOp):
             right=right - left,
             tol=tol,
             rows_budget=rows_budget,
+            target_output_scale=target_output_scale,
         )
 
     def forward(self, a: HomValue, b: HomValue) -> HomValue:

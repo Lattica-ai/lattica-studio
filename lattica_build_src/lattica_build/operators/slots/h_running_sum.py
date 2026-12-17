@@ -24,6 +24,9 @@ class HomRunningSum(SlotOp):
         stages_per_level: Optional number of stages grouped per consumed level.
             It should divide the selected stage count exactly.
         rows_budget: Optional allowed modulus rows for modswitch inference.
+        target_output_scale: Optional plaintext scale of the output: the masks of the
+            last level are scaled so that the output lands on it. Only for a running
+            sum along the slot axis.
 
     The sums run within each period, so the output keeps the input's shape and
     n_slots. The input's slot axis holds at most n_slots values, zero-padded to
@@ -41,6 +44,7 @@ class HomRunningSum(SlotOp):
         stage_sizes: Sequence[int] | None = None,
         stages_per_level: int | None = None,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
         self.cumsum_axis = cumsum_axis
@@ -49,6 +53,7 @@ class HomRunningSum(SlotOp):
         self.stage_sizes = stage_sizes
         self.stages_per_level = stages_per_level
         self.rows_budget = rows_budget
+        self.target_output_scale = target_output_scale
 
     def _sums_slot_axis(self, input: HomValue) -> bool:
         """Whether the running sum is along the slot axis of `input` (the default) rather than another axis."""
@@ -76,8 +81,8 @@ class HomRunningSum(SlotOp):
         only, which consumes no level.
         """
         if not self._sums_slot_axis(input):
-            return input
-        if self.stage_sizes is None:
+            num_levels = 0
+        elif self.stage_sizes is None:
             k = self.k if self.k is not None else input.n_slots
             num_levels = int(math.log2(k))
         else:
@@ -89,6 +94,8 @@ class HomRunningSum(SlotOp):
             input,
             num_levels=num_levels,
             rows_budget=self.rows_budget,
+            target_output_scale=self.target_output_scale,
+            constants_per_level=self.stages_per_level or 1,
         )
 
     def forward_clear(self, input):

@@ -106,6 +106,8 @@ class HomConv(HomConvBase):
         bias: Whether this op expects a bias tensor in `set_data`.
         dilation: Spatial dilation `(dh, dw)` or scalar.
         image_hw: Optional input image spatial size hint `(h, w)`.
+        target_output_scale: Optional plaintext scale of the output: the weight is
+            scaled up so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.Conv
@@ -121,6 +123,7 @@ class HomConv(HomConvBase):
         bias: bool = False,
         dilation: Optional[int | Tuple[int, int]] = (1, 1),
         image_hw: Optional[int | Tuple[int, int]] = None,
+        target_output_scale: Optional[int] = None,
     ) -> None:
         super().__init__()
         self.in_channels = in_channels
@@ -128,6 +131,7 @@ class HomConv(HomConvBase):
         self._set_geometry(kernel_size, stride, padding, dilation, image_hw)
         self.groups = groups
         self.bias = bias
+        self.target_output_scale = target_output_scale
         self.strided = self.stride != (1, 1)
         self.stride_pitch = tuple(s * d for s, d in zip(self.stride, self.dilation))
 
@@ -175,6 +179,7 @@ class HomConv(HomConvBase):
             with_modswitch=True,
             rows_budget=None,
             op_scale_up=None,
+            target_output_scale=self.target_output_scale,
         )
 
     def set_data(self, *data: torch.Tensor, **kwargs) -> "HomConv":
@@ -267,6 +272,7 @@ class HomConvBnFused(HomConv):
         groups: int = 1,
         dilation: Optional[int | Tuple[int, int]] = (1, 1),
         image_hw: Optional[int | Tuple[int, int]] = None,
+        target_output_scale: Optional[int] = None,
     ):
         super().__init__(
             in_channels,
@@ -278,6 +284,7 @@ class HomConvBnFused(HomConv):
             bias=True,
             dilation=dilation,
             image_hw=image_hw,
+            target_output_scale=target_output_scale,
         )
 
     def set_data(
