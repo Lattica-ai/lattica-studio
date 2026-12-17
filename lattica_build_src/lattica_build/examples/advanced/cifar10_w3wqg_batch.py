@@ -30,8 +30,8 @@ from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
-from lattica_build.operators.slots.h_repeat_slots import HomRepeatSlots
 
 N_CLASSES = 10
 # The head's slot period: the 10 classes, padded to a power of 2
@@ -87,7 +87,7 @@ class _Graph(w3wqg._Graph):
         self.merge_batch = HomReshape((batch, N_CLASSES))
         # The constant holds W**b at all the ring's slots: a plaintext with w_j**b at some slots and zero at the
         # others is not W**b
-        self.repeat = HomRepeatSlots(N_SLOTS)
+        self.repeat = HomPeriodicExtend(N_SLOTS)
         self.gather = HomMatMul(dims=(batch, N_SLOTS), mul_axis=0, with_modswitch=False, pt_scale=1).set_data(
             _powers(batch))
 
