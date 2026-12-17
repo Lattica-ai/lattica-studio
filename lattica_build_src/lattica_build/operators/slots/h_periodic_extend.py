@@ -26,7 +26,6 @@ class HomPeriodicExtend(SlotOp):
         self.dim = dim
 
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
-        # Set on every trace, as the same op can be built for another ring. The serialized op holds the number.
         self.length = internal_n if self._given_length is None else self._given_length
         in_client = input.n_axis is None
         if in_client == (self.dim is None):
