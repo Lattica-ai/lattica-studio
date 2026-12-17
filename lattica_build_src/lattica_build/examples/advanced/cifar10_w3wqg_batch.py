@@ -25,9 +25,9 @@ from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.examples.advanced import cifar10_w3wqg as w3wqg
 from lattica_build.examples.advanced import resnet20
-from lattica_build.operators.arithmetic.h_axis_sum import HomAxisSum
 from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
+from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
@@ -88,15 +88,15 @@ class _Graph(w3wqg._Graph):
         # The constant holds W**b at all the ring's slots: a plaintext with w_j**b at some slots and zero at the
         # others is not W**b
         self.repeat = HomRepeatSlots(N_SLOTS)
-        self.place = HomConstMul(dims=(batch, N_SLOTS), with_modswitch=False, pt_scale=1).set_data(_powers(batch))
-        self.gather = HomAxisSum(dim=0)
+        self.gather = HomMatMul(dims=(batch, N_SLOTS), mul_axis=0, with_modswitch=False, pt_scale=1).set_data(
+            _powers(batch))
 
     def forward(self, x: HomValue) -> HomValue:
         halves = self.split(self.stem_conv(self.join_parts(x)))
         halves = self.act1(self.split(self.conv1(self.join_parts(self.stem_act(halves)))))
         v = self.bootstrap(self.slots_to_coefs(halves))
         logits = self.head(self.logits_axis(self.square(v, self.conj(v))))
-        return self.gather(self.place(self.repeat(self.merge_batch(logits))))
+        return self.gather(self.repeat(self.merge_batch(logits)))
 
 
 class Pipeline(w3wqg.Pipeline):
