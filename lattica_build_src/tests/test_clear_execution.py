@@ -33,6 +33,7 @@ from lattica_build.operators.shape.h_squeeze import HomSqueeze
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
 from lattica_build.operators.slots.h_conj import HomConj
 from lattica_build.operators.slots.h_expand import HomExpand
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
 from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
@@ -127,6 +128,36 @@ def test_expand_clear_takes_a_padded_slot_axis(axis):
     result, internal_n = _slot_op_clear(HomExpand(expand_axis=axis), x, 4)
     expected = x[:, None].expand(3, internal_n)
     torch.testing.assert_close(result, expected.T if axis == 1 else expected)
+
+
+def test_periodic_extend_clear_repeats_the_padded_period():
+    """3 values in a period of 4, repeated to 8: the period's zero padding repeats with the values."""
+    x = torch.tensor([2., 3., 5.])
+    result, _ = _slot_op_clear(HomPeriodicExtend(8), x, 4)
+    torch.testing.assert_close(result, torch.tensor([2., 3., 5., 0., 2., 3., 5., 0.]))
+
+
+def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
+    """Without a length the client fills the small ring's 2^5 slots and hom its own n/2. client_post repeats rows, up
+    to more than the ring's slots."""
+    x = torch.arange(8.).reshape(2, 4)
+    pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
+                                   hom=SequentialHomOp(HomRingSwitch(log_n_subring=6), HomPeriodicExtend()),
+                                   client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(2, 4))
+    for n in (2**7, 2**8):
+        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=64, num_special_primes=6)
+        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
+
+
+@pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (False, 0, 8),
+                                                    (False, None, 0), (False, None, 6), (False, None, 256)])
+def test_periodic_extend_rejects(in_client, dim, length):
+    """A client section without dim, hom with one, and a length that is 0, no multiple of 4, or over the 128 slots."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
+    op = HomPeriodicExtend(length, dim)
+    sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
+    with pytest.raises(ValueError, match='PeriodicExtend'):
+        HomomorphicPipeline(**sections, input_shape=(4,)).serialize(params)
 
 
 def test_serialized_clear_execution_expands_to_ring_size():
@@ -484,7 +515,7 @@ def test_clear_execution_does_not_trace():
 
 
 def test_mnist_composite_example_predicts_known_digits():
-    """The example's clear model on the packaged test set."""
+    """The example's clear model on the MNIST test set."""
     from lattica_build.examples.advanced import mnist_fc
 
     images, labels = mnist_fc.load_test_set()
@@ -696,3 +727,27 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     halves = HomSplitRealImag()(conv(packed))
     expected = torch.nn.functional.conv2d(maps, weight, stride=stride, padding=1)
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
+
+
+def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
+    pipeline = HomomorphicPipeline(
+        hom=SequentialHomOp(Bootstrap(), HomCombineRealImag(), Bootstrap(), HomSplitRealImag(), Bootstrap()),
+        input_shape=(2, 32), n_axis=-1)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, num_special_primes=3, n_slots=32)
+    artifact = pipeline.serialize(params)
+    nodes = json.loads(artifact[0])['pipeline_sections']['hom']['child_ops']
+    assert [node['output']['is_complex'] for node in nodes] == [False, True, True, False, False]
+    x = torch.arange(64, dtype=torch.float64).reshape(2, 32) / 64
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), 2 * x)
+
+
+def test_combine_preserves_complex_inputs_in_trace_and_clear_execution():
+    pipeline = HomomorphicPipeline(hom=HomCombineRealImag(), input_shape=(2, 8), input_is_complex=True)
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1)
+    artifact = pipeline.serialize(params)
+    assert json.loads(artifact[0])['pipeline_sections']['hom']['output']['is_complex']
+    real = torch.arange(16, dtype=torch.float64).reshape(2, 8)
+    x = real + .5j * real.flip(-1)
+    expected = x[0] + 1j * x[1]
+    torch.testing.assert_close(pipeline.forward_clear(x, artifact=artifact), expected)

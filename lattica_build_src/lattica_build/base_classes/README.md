@@ -37,6 +37,10 @@ Practical section behavior:
 - a single shape (for one hom input), or
 - a dict `{input_name: shape}` for multi-input graphs.
 
+`input_is_complex` marks inputs as complex. Pass a bool for all inputs or a dict
+`{input_name: bool}` for individual inputs. The default is `False` (real), including
+omitted inputs. The primary input's flag applies before `client_pre`.
+
 `custom_scales` is for additional encrypted inputs (not the primary input).
 Keys must match input names in `input_shape`.
 

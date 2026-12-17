@@ -1,10 +1,12 @@
 """See `examples/README.md` for usage details."""
 from __future__ import annotations
+import gzip
 import struct
 from pathlib import Path
 import torch
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.pipeline_wrapper import PipelineWrapper
+from lattica_build.examples.downloads import fetch
 from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.client_ops import Softmax
@@ -22,6 +24,10 @@ INPUT_SCALE, WEIGHT_SCALE = 2 ** 14, 2 ** 8
 # The declared accuracy of the class probabilities: one limb's noise moved them by at most 0.075 over 30 queries
 # of the 10,000 test images.
 ACCURACY = 2 ** -3
+# The MNIST test set on PyTorch's mirror: each file with its SHA-256
+MNIST_URL = "https://ossci-datasets.s3.amazonaws.com/mnist/"
+TEST_IMAGES = ("t10k-images-idx3-ubyte.gz", "8d422c7b0a1c1c79245a5bcf07fe86e33eeafee792b84584aec276f5a2dbc4e6")
+TEST_LABELS = ("t10k-labels-idx1-ubyte.gz", "f7ae60f92e00ec6debd23a6088c31dbd2371eca3ffa0defaefb259924204aec6")
 
 
 def crop_and_average() -> torch.Tensor:
@@ -33,10 +39,10 @@ def crop_and_average() -> torch.Tensor:
 
 
 def load_test_set() -> tuple[torch.Tensor, torch.Tensor]:
-    """The packaged test set: images [10000, 1, 1, 784] with pixels in [0, 1], and their labels."""
-    data = Path(__file__).with_name('data')
-    images = (data / 't10k-images-idx3-ubyte').read_bytes()
-    labels = (data / 't10k-labels-idx1-ubyte').read_bytes()
+    """The MNIST test set, downloaded once (fetch): images [10000, 1, 1, 784] with pixels in [0, 1], and their
+    labels."""
+    images, labels = (gzip.decompress(fetch(MNIST_URL + name, sha256).read_bytes())
+                      for name, sha256 in (TEST_IMAGES, TEST_LABELS))
     count = struct.unpack('>I', images[4:8])[0]
     images = torch.frombuffer(bytearray(images[16:]), dtype=torch.uint8).reshape(count, 1, 1, IMAGE_SIZE ** 2)
     return images.float() / 255, torch.frombuffer(bytearray(labels[8:]), dtype=torch.uint8).long()
