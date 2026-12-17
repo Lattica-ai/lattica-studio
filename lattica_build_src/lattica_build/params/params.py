@@ -120,6 +120,9 @@ class HomParams:
         if not isinstance(self.pt_scale, int) or self.pt_scale < 1:
             raise ValueError(f"pt_scale must be an int >= 1; got {self.pt_scale!r}.")
 
+        # Left out, n_slots is the full ring the input is encrypted in: serialize sets it again, as only the pipeline
+        # tells whether that is this ring or the small one of a ring switch
+        self.n_slots_is_default = self.n_slots is None
         self.n_slots = resolve_n_slots(self.n_slots, self.internal_n)
 
         if not (self.num_init_rows is None or (isinstance(self.num_init_rows, int)
