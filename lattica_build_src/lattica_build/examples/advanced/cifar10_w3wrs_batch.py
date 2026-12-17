@@ -9,7 +9,7 @@ channel c's polynomial p_c(u) becoming p_c(u + bias_c). The batch is then (2, BA
 index (e, p). From layer 1's activation on, the ops take the batch as axes between their own leading axes and the
 slots.
 
-The head leaves each image's 10 logits in a period of PERIOD slots, repeated over the ring. HomRepeatSlots views that
+The head leaves each image's 10 logits in a period of PERIOD slots, repeated over the ring. HomPeriodicExtend views that
 period repeated over the result's slots, a mask keeps image b's copy at slots [PERIOD b, PERIOD b + 10), and the sum
 over the images adds the BATCH masked ciphertexts into one: image b's class c is slot PERIOD b + c of the result."""
 import math
@@ -27,7 +27,7 @@ from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.shape.h_reshape import HomReshape
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
-from lattica_build.operators.slots.h_repeat_slots import HomRepeatSlots
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 
 N_CLASSES = 10
 # The head's slot period: the 10 classes, padded to a power of 2
@@ -80,7 +80,7 @@ class BatchOps:
         the period repeated over the result's slots, and a mask that keeps image b's copy."""
         # BATCH periods, padded to a power of 2
         length = PERIOD * 2 ** (batch - 1).bit_length()
-        self.repeat = HomRepeatSlots(length)
+        self.repeat = HomPeriodicExtend(length)
         mask = torch.zeros(batch, length // PERIOD, PERIOD)
         mask[torch.arange(batch), torch.arange(batch), :N_CLASSES] = 1
         self.place = HomConstMul(dims=(batch, length)).set_data(mask.reshape(batch, length))

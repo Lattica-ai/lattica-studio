@@ -19,7 +19,7 @@ from lattica_build.examples.advanced import cifar10_w3wrs_batch as batched
 from lattica_build.examples.advanced import resnet20
 from lattica_build.examples.advanced.cifar10_w3wrs_batch import N_CLASSES, PERIOD
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
-from lattica_build.operators.slots.h_repeat_slots import HomRepeatSlots
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 
 N_SLOTS = resnet20.N // 2
 
@@ -42,7 +42,7 @@ class _Graph(batched.BatchOps, w3wqg._Graph):
             raise ValueError(f"cifar10_w3wqg_batch gathers at most {N_SLOTS // PERIOD} images; got {batch}.")
         # The constant holds W**b at all the ring's slots: a plaintext with w_j**b at some slots and zero at the
         # others is not W**b
-        self.repeat = HomRepeatSlots(N_SLOTS)
+        self.repeat = HomPeriodicExtend(N_SLOTS)
         self.place = HomConstMul(dims=(batch, N_SLOTS), with_modswitch=False, pt_scale=1).set_data(_powers(batch))
 
     def forward(self, x: HomValue) -> HomValue:
