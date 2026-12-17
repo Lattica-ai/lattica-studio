@@ -58,7 +58,8 @@ Per operator:
 - `HomPeriodicExtend` repeats the input's period, its zero padding included, up
   to `length` values: a multiple of `n_slots`, by default the whole ring. The
   ciphertext already repeats the period, so it costs no key switch and no level.
-  In a client section, the client repeats axis `dim` of the clear values instead.
+  In a client section, the client repeats axis `dim` of the clear values instead,
+  and the ring does not bound `length`.
 - `HomRunningSum` along `cumsum_axis`, when it is not the slot axis, is a
   cumulative sum. Along the slot axis, each period of `n_slots` slots is `k`
   rows of `n_slots / k` columns (`k` defaults to `n_slots`), and the sum runs

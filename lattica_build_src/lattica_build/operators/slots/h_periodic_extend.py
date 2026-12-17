@@ -12,8 +12,8 @@ class HomPeriodicExtend(SlotOp):
     In a client section, the client repeats axis `dim` of the clear values instead.
 
     Args:
-        length: A positive multiple of n_slots (in a client section, of the axis's size), at most the slots of the
-            section's ring, which is the default.
+        length: A positive multiple of n_slots (in a client section, of the axis's size). The default is the slots
+            of the section's ring, which are also the most that the homomorphic section takes.
         dim: The axis to repeat in a client section: required there, and not allowed in the homomorphic section.
     """
 
@@ -33,9 +33,12 @@ class HomPeriodicExtend(SlotOp):
         axis = self.dim if in_client else input.n_axis
         shape = list(input.tensor_shape)
         period = shape[axis] if in_client else input.n_slots
-        if shape[axis] > period or self.length % period or not 0 < self.length <= internal_n:
-            raise ValueError(f"PeriodicExtend takes at most {period} values, the period, and a length that is a "
-                             f"multiple of it, up to {internal_n}: got {shape[axis]} values and length {self.length}")
+        # the ring bounds the length only in hom, where the values lie in its slots
+        over_ring = not in_client and self.length > internal_n
+        if shape[axis] > period or self.length % period or self.length <= 0 or over_ring:
+            bound = "" if in_client else f", up to {internal_n}"
+            raise ValueError(f"PeriodicExtend takes at most {period} values, the period, and a positive length that "
+                             f"is a multiple of it{bound}: got {shape[axis]} values and length {self.length}")
         shape[axis] = self.length
         return input.make_copy(tensor_shape=tuple(shape))
 

@@ -151,15 +151,24 @@ def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
 
 
 @pytest.mark.parametrize('in_client, dim, lengths', [(True, None, [8]), (False, 0, [8]),
-                                                     (True, 0, [0, 6, 256]), (False, None, [0, 6, 256])])
+                                                     (True, 0, [0, 6]), (False, None, [0, 6, 256])])
 def test_periodic_extend_rejects(in_client, dim, lengths):
-    """A client section without dim, hom with one, and lengths that are 0, no multiple of 4 or over the 128 slots."""
+    """A client section without dim, hom with one, and lengths that are 0, no multiple of 4 or, in hom, over the 128
+    slots."""
     params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
     for length in lengths:
         op = HomPeriodicExtend(length, dim)
         sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
         with pytest.raises(ValueError, match='PeriodicExtend'):
             HomomorphicPipeline(**sections, input_shape=(4,)).serialize(params)
+
+
+def test_periodic_extend_in_a_client_section_takes_a_length_over_the_ring():
+    """A clear axis does not lie in the ring's slots: client_post repeats 4 values to 256 on a ring of 128 slots."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
+    pipeline = HomomorphicPipeline(hom=HomModSwitch(), client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(4,))
+    x = torch.arange(4.)
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(64))
 
 
 def test_periodic_extend_mask_and_sum_gather_rows_into_one_slot_axis():
