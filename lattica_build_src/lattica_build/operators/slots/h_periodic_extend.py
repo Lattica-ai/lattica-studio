@@ -26,35 +26,18 @@ class HomPeriodicExtend(SlotOp):
         self.dim = dim
 
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
-        """The input's slot axis holds at most n_slots values, its period; the output's holds `length` values with
-        the same period."""
         # Set on every trace, as the same op can be built for another ring. The serialized op holds the number.
         self.length = internal_n if self._length is None else self._length
-        if input.n_axis is None:
-            return self._infer_client_output_shape(input, internal_n)
-        if self.dim is not None:
-            raise ValueError(f"PeriodicExtend extends the slot axis in the homomorphic section, and takes no dim: got "
-                             f"dim={self.dim}")
-        values = input.tensor_shape[input.n_axis]
-        if values > input.n_slots or self.length % input.n_slots or not 0 < self.length <= internal_n:
-            raise ValueError(f"PeriodicExtend takes a slot axis of at most n_slots={input.n_slots} values and a "
-                             f"length that is a positive multiple of n_slots, at most internal_n={internal_n}: got "
-                             f"{values} values and length {self.length}")
+        in_client = input.n_axis is None
+        if in_client == (self.dim is None):
+            raise ValueError(f"PeriodicExtend needs dim in a client section, and takes none in hom: got dim={self.dim}")
+        axis = self.dim if in_client else input.n_axis
         shape = list(input.tensor_shape)
-        shape[input.n_axis] = self.length
-        return input.make_copy(tensor_shape=tuple(shape))
-
-    def _infer_client_output_shape(self, input: HomValue, internal_n: int) -> HomValue:
-        """A client section's values have no slot axis (n_axis is None): axis `dim` is repeated."""
-        if self.dim is None:
-            raise ValueError("PeriodicExtend in a client section needs dim, the axis to repeat")
-        shape = list(input.tensor_shape)
-        values = shape[self.dim]
-        if self.length % values or not 0 < self.length <= internal_n:
-            raise ValueError(f"PeriodicExtend in a client section takes a length that is a positive multiple of the "
-                             f"{values} values on axis {self.dim}, at most the {internal_n} slots of the client's "
-                             f"ring: got length {self.length}")
-        shape[self.dim] = self.length
+        period = shape[axis] if in_client else input.n_slots
+        if shape[axis] > period or self.length % period or not 0 < self.length <= internal_n:
+            raise ValueError(f"PeriodicExtend takes at most {period} values, the period, and a length that is a multiple "
+                             f"of it, up to {internal_n}: got {shape[axis]} values and length {self.length}")
+        shape[axis] = self.length
         return input.make_copy(tensor_shape=tuple(shape))
 
     def forward_clear(self, input):
