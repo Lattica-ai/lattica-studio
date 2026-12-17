@@ -7,7 +7,7 @@ import torch.nn.functional as functional
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.operators.ml.h_nj_conv import SLICE, NjLayout, bit_reverse_slices
+from lattica_build.operators.ml.h_nj_conv import SLICE, NjLayout, bit_reverse_slices, check_fills_slot_period
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
@@ -129,6 +129,9 @@ class HomFusedSlotsToCoefs(HomOp):
         return True
 
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
+        if input.is_complex:
+            raise ValueError("HomFusedSlotsToCoefs takes a map's real values in slots, not a coefficient-encoded map")
+        check_fills_slot_period("HomFusedSlotsToCoefs", input)
         size = math.prod(input.tensor_shape)
         if input.tensor_shape != ((2, internal_n) if size == 2 * internal_n else (size,)):
             raise ValueError(f"HomFusedSlotsToCoefs takes the values of its input map as (2, n_slots) when the ring "

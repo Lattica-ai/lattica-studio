@@ -6,7 +6,7 @@ import torch
 
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
-from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
+from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices, check_fills_slot_period
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
@@ -60,6 +60,7 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         if not input.is_complex:
             raise ValueError("HomFusedBootstrap takes a complex input, a coefficient-encoded map")
+        check_fills_slot_period("HomFusedBootstrap", input)
         if len(input.tensor_shape) != 1:
             raise ValueError(f"HomFusedBootstrap takes its input map coefficient-encoded, as (n_slots,); got "
                              f"{input.tensor_shape}")

@@ -379,6 +379,32 @@ def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding, 
     assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected + bias[:, None, None])
 
 
+@pytest.mark.parametrize("delta", [1.0, 0.25])
+def test_mux_conv_bn_fused_clear_matches_torch(delta):
+    """HomMuxConvBnFused folds the batch norm in set_data: in the clear it is torch's
+    conv then BatchNorm2d, times delta."""
+    from lattica_build.operators.ml.h_mux_conv import HomMuxConvBnFused, MuxLayout
+
+    torch.manual_seed(0)
+    c_in, c_out, hw = 4, 8, (4, 4)
+    conv = torch.nn.Conv2d(c_in, c_out, 3, stride=2, padding=1, bias=False).double()
+    bn = torch.nn.BatchNorm2d(c_out).double().eval()
+    with torch.no_grad():
+        for tensor, (low, high) in ((bn.running_mean, (-1, 1)), (bn.running_var, (0.5, 2)),
+                                    (bn.weight, (0.5, 2)), (bn.bias, (-1, 1))):
+            tensor.uniform_(low, high)
+    x = torch.randn(c_in, *hw, dtype=torch.float64)
+
+    op = HomMuxConvBnFused(tuple(conv.weight.shape), hw, stride=2, padding=1)
+    op.set_data(conv.weight.detach(), None, bn.running_mean, bn.running_var,
+                bn.weight.detach(), bn.bias.detach(), bn.eps, delta)
+    out = op.forward_clear(MuxLayout(c_in, *hw).pack(x))
+
+    with torch.no_grad():
+        expected = delta * bn(conv(x[None]))[0]
+    assert torch.allclose(out[MuxLayout(c_out, *op.output_hw).slot_map()], expected)
+
+
 def _ciphertext_slot_sums(x, n_slots, nb_cols_list, internal_n):
     """Independent oracle: x zero-padded to its period n_slots and repeated over the
     ring's internal_n slots; each SumSlots(nb_cols) adds the slots rotated by every multiple of
@@ -780,6 +806,23 @@ def test_nj_conv_refuses_two_ciphertexts_for_a_map_that_one_holds():
         op.infer_output_shape(HomValue(tensor_shape=(1024,)), internal_n=4096)
     with pytest.raises(ValueError, match="reads a map of 1024 values from 512"):
         op.infer_output_shape(HomValue(tensor_shape=(512,)), internal_n=4096)
+
+
+def test_nj_ops_refuse_inputs_they_would_lay_out_wrong():
+    """An input shorter than its slot period, and, for HomFusedSlotsToCoefs, two coefficient-encoded maps, which have
+    the shape of its full-slot input."""
+    from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import HomNjConv
+
+    slots_to_coefs = HomFusedSlotsToCoefs([{"kind": "scale"}], (7,), "natural", 2 ** 28, 1)
+    for op, shape, is_complex, match in (
+            (HomNjConv((16, 1, 3, 3), (16, 16), padding=1), (512,), False, "period of 1024"),
+            (slots_to_coefs, (512,), False, "period of 1024"),
+            (HomFusedBootstrap([], (7,), 1.0, 3, 1), (512,), True, "period of 1024"),
+            (slots_to_coefs, (2, 1024), True, "not a coefficient-encoded map")):
+        with pytest.raises(ValueError, match=match):
+            op.infer_output_shape(HomValue(tensor_shape=shape, n_slots=1024, is_complex=is_complex), internal_n=1024)
 
 
 @pytest.mark.parametrize("input_order", ["natural", "s1"])
