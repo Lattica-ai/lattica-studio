@@ -10,6 +10,8 @@ from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
+from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
+from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
@@ -26,6 +28,27 @@ def test_chain_serves_the_slot_counts_the_pipeline_bootstraps():
     expected = BootstrappingParams.for_slot_counts(params.slim_boot, {32}, n=params.n)
     loaded = HomParams.from_dict(params.to_dict())
     assert (loaded.boot_params.dft_levels, loaded.boot_params.cts_scale) == (expected.dft_levels, expected.cts_scale)
+
+
+def _ring_switch_params(n_slots=None):
+    return HomParams(n=2 ** 16, full_q_list_precision=((60, 30), (30,)), pt_scale=2 ** 30, sk_hw=1024,
+                     num_special_primes=6, n_slots=n_slots)
+
+
+def test_default_n_slots_is_the_full_ring_the_input_is_encrypted_in():
+    """The small ring's 2^10 slots with a ring switch, and the ring's 2^15 when the same params then serialize a
+    pipeline without one."""
+    params = _ring_switch_params()
+    HomomorphicPipeline(hom=HomRingSwitch(log_n_subring=11), input_shape=(32,)).serialize(params)
+    assert (params.n_slots, params.ring_switch_params.n_slots) == (2 ** 10, 2 ** 10)
+    HomomorphicPipeline(hom=HomModSwitch(), input_shape=(32,)).serialize(params)
+    assert params.n_slots == 2 ** 15
+
+
+def test_given_n_slots_larger_than_the_small_ring_raises():
+    pipeline = HomomorphicPipeline(hom=HomRingSwitch(log_n_subring=11), input_shape=(32,))
+    with pytest.raises(ValueError, match="n_slots=32768 is larger than the 1024 available slots"):
+        pipeline.serialize(_ring_switch_params(n_slots=2 ** 15))
 
 
 def test_serialize_records_the_consumption_order_with_row_budgets():
