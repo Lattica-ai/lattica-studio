@@ -32,7 +32,7 @@ from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_nj_conv import HomNjConv
 from lattica_build.operators.shape.h_slice import HomSlice
 from lattica_build.operators.slots.h_conj import HomConj
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS
+from lattica_build.params.bootstrapping_params import LOW_PRECISION
 
 GROUPS = 8
 SLICE = 64
@@ -92,7 +92,7 @@ class _Graph(HomOp):
     def __init__(self, model, s1_levels):
         super().__init__()
         relus = model.relus
-        message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
+        message_scale = 2 ** (LOW_PRECISION.eval_mod_scale - relus.log_delta)
         self.stem_conv, self.stem_act, delta = w3wrs._stem(model)
         layout = LAYOUTS[0]
         weight, bias = w3wrs._tail(_dense_conv1(model.convs[1]), model.norms[1], relus, "L1", delta)[1]

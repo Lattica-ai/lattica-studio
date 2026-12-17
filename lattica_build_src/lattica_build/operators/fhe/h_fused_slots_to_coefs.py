@@ -8,7 +8,7 @@ import torch.nn.functional as functional
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.operators.ml.h_nj_conv import SUB, NjLayout, bit_reverse_slices, on_batch_axes
+from lattica_build.operators.ml.h_nj_conv import SLICE, SUB, NjLayout, bit_reverse_slices, on_batch_axes
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
@@ -66,7 +66,7 @@ class HomFusedSlotsToCoefs(HomOp):
     Input: the values of a map in NjLayout at p = `phases` phases, padded or dense, in input_order "natural" or "s1":
     a dense map's n_slots values in one ciphertext, (n_slots,); a padded map's 2 n_slots values in two ciphertexts
     when the ring has n_slots slots, (2, n_slots), else in one, (2 n_slots,). The values off the image positions are
-    ignored. The map has the channels that the values hold. data: per tail, in order, a conv's weight
+    ignored. The map has the channels that the values hold, a padded map at least two slices. data: per tail, in order, a conv's weight
     [out_channels, in_channels, kernel, kernel] and bias [out_channels], or a scale's [channels]; a tail reads the
     map's first channels.
     Output: per tail, its map in the layout the tails read, at p / stride phases (a scale's: at p), coefficient-encoded
@@ -99,6 +99,14 @@ class HomFusedSlotsToCoefs(HomOp):
         super().__init__()
         if input_order not in ("natural", "s1"):
             raise ValueError(f"input_order must be 'natural' or 's1'; got {input_order!r}")
+        if any(not isinstance(level, int) or level < 1 for level in s1_levels):
+            raise ValueError(f"s1_levels must be positive ints; got {s1_levels!r}")
+        for tail in tails:
+            if tail.get("kind") not in ("conv", "scale"):
+                raise ValueError(f"a tail's kind must be 'conv' or 'scale'; got {tail.get('kind')!r}")
+            stride = tail.get("stride")
+            if tail["kind"] == "conv" and (not isinstance(stride, int) or stride < 1):
+                raise ValueError(f"a conv tail takes a positive int stride; got {stride!r}")
         if padded_tails and not (dense and input_order == "s1"):
             raise ValueError("padded_tails takes a dense input in S1 order")
         self.tails = tails
@@ -112,6 +120,10 @@ class HomFusedSlotsToCoefs(HomOp):
 
     def _tail_tensors(self, data) -> list[tuple[dict, tuple[torch.Tensor, ...]]]:
         """Each tail with its tensors: (weight, bias) for a conv, (scale,) for a scale."""
+        expected = sum(2 if tail["kind"] == "conv" else 1 for tail in self.tails)
+        if len(data) != expected:
+            raise ValueError(f"the tails take {expected} tensors, a conv's weight and bias and a scale's scale; got "
+                             f"{len(data)}")
         data = iter(data)
         return [(tail, (next(data), next(data)) if tail["kind"] == "conv" else (next(data),)) for tail in self.tails]
 
@@ -218,7 +230,14 @@ class HomFusedSlotsToCoefs(HomOp):
             raise ValueError(f"HomFusedSlotsToCoefs takes the values of a padded map as (2, n_slots) when the ring "
                              f"has n_slots slots, and of any other map as one value; got {input.tensor_shape} on a "
                              f"ring of {internal_n} slots")
+        if not self.dense and size < 2 * SLICE:
+            raise ValueError(f"HomFusedSlotsToCoefs takes a padded map of at least two slices, {2 * SLICE} values; "
+                             f"got {size}")
         layout = NjLayout.of_size(size, self.phases, self.pad, self.dense)
+        stages = self._tails_layout(layout).slice_size.bit_length() - 1
+        if sum(self.s1_levels) != stages:
+            raise ValueError(f"s1_levels must sum to S1's {stages} stages for the slices the tails read; got "
+                             f"{self.s1_levels!r}")
         return self._tails_output(input, layout, self._data(), internal_n)
 
     def infer_output_is_complex(self, input: HomValue) -> bool:

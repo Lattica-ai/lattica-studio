@@ -31,7 +31,7 @@ from lattica_build.operators.ml.h_conv import HomConvBase
 from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_nj_conv import SUB, HomNjConv, NjLayout, bit_reverse_slices
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS
+from lattica_build.params.bootstrapping_params import LOW_PRECISION
 
 # Per conv, its output channels and stride: the stem's, then layers 1 to 3
 CONVS = ((16, 1), (64, 2), (256, 2), (256, 1))
@@ -167,7 +167,7 @@ class _Graph(HomOp):
         super().__init__()
         relus = model.relus
         # a bootstrap's input scale, q0 / 2**log_delta, where every conv before a bootstrap puts its output
-        message_scale = 2 ** (BOOT_PRECISIONS["nj"].eval_mod_scale - relus.log_delta)
+        message_scale = 2 ** (LOW_PRECISION.eval_mod_scale - relus.log_delta)
         layout = LAYOUTS[0]
         image_hw = (layout.height, layout.width)
         self.stem_conv, self.stem_act, delta = _stem(model)

@@ -171,6 +171,9 @@ def apply_drop_config(
         for col in cols_to_drop:
             new_cols[relative_row][col] = 0
         new_rows = input.active_rows
+    if not any(map(any, new_cols)):
+        raise ValueError(f"the chain has no level left: this level drop would leave the ciphertext no prime. "
+                         f"{input.active_rows=}, {input.active_cols=}")
 
     new_scale = Decimal(input.pt_scale) / Decimal(scale_down_by)
 
@@ -269,8 +272,17 @@ def infer_adjust_levels_and_scale(shaped_output: HomValue, input_2: HomValue) ->
                                    pt_scale=lower.pt_scale)
 
 def init_levels_after_bootstrap(input, hom_params):
-    """Initialize the active rows and cols for a fresh ciphertext."""
+    """The active rows and cols of a Bootstrap's or RingSwitch's output: the pipeline rows, the StC rows with SLIM,
+    and the base word. Without SLIM, the bootstrap's StC takes one prime of the chain's StC section per DFT level of
+    its slot count, so the section needs at least that many."""
     mod_chain = hom_params.mod_chain
+    boot_params = hom_params.boot_params
+    if not hom_params.slim_boot:
+        stc_levels = len(boot_params.dft_split(input.n_slots))
+        if stc_levels > boot_params.stc_primes:
+            raise ValueError(f"a bootstrap of {input.n_slots} slots has {stc_levels} StC levels, more than the "
+                             f"chain's {boot_params.stc_primes} StC primes: give HomParams.boot_stc_primes at least "
+                             f"{stc_levels}")
     rows = copy.deepcopy(mod_chain.section_rows["pipeline"])
     if hom_params.slim_boot:
         rows += mod_chain.section_rows["boot_stc"]

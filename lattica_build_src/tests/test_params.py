@@ -140,22 +140,22 @@ def test_a_chain_row_wider_than_the_word_limit_is_refused():
         ModulusChain(params)
 
 
-def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
-    """The "nj" profile's chain at N = 2**15 (bootstraps at 2**12 to 2**14 slots, one pipeline word of two 26-bit
+def test_low_precision_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
+    """The low-precision chain at N = 2**15 (bootstraps at 2**12 to 2**14 slots, one pipeline word of two 26-bit
     primes, 5 special primes of 61 bits) keeps every word below 2**62. A fresh input holding the StC rows and a fused
     bootstrap's activation, S1 and tails both have 7 levels, for which the chain gets 4 StC primes (2 for a bootstrap of
     5 levels): the bootstrap's output is on q0 alone, at its target scale.
     A bootstrap of 3 levels, fewer than the 4 StC primes, leaves the first StC prime out: EvalMod ends at the second
     one's scale, and the output holds the pipeline's word and the base word. Serialization keeps the profile and the
-    special primes."""
+    special primes. A rescale of the output on q0 alone is refused."""
     n = 2 ** 15
     params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
-                       boot_precision="nj", input_holds_stc_rows=True)
+                       low_precision_boot=True, input_holds_stc_rows=True)
     params.boot_params = BootstrappingParams.for_slot_counts(False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n,
-                                                             special_bits=5 * 61, precision="nj", fused_levels=7,
+                                                             special_bits=5 * 61, low_precision=True, fused_levels=7,
                                                              pipeline_primes=2)
     assert params.boot_params.stc_primes == 4
-    assert BootstrappingParams.for_slot_counts(False, {2 ** 14}, n=n, special_bits=5 * 61, precision="nj",
+    assert BootstrappingParams.for_slot_counts(False, {2 ** 14}, n=n, special_bits=5 * 61, low_precision=True,
                                                fused_levels=5, pipeline_primes=2).stc_primes == 2
     chain = params.mod_chain = ModulusChain(params)
     rows = chain.section_rows
@@ -168,6 +168,8 @@ def test_nj_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
         torch.zeros(16, 15), torch.ones(16))
     out = boot.infer_output_level_and_scale(q0, hom_params=params)
     assert (out.active_rows, out.active_cols, out.pt_scale) == (rows["boot_base"], [[0, 1]], 2 ** 28)
+    with pytest.raises(ValueError, match="no level left"):
+        infer_optional_modswitch(params, out, True, None, None)
     out = HomFusedBootstrap([], (4, 3), 1.0, 3, 4).set_data(torch.zeros(16, 8)).infer_output_level_and_scale(
         q0, hom_params=params)
     assert (out.active_rows, out.pt_scale) == (rows["pipeline"] + rows["boot_base"],
@@ -182,9 +184,9 @@ def test_fresh_input_holds_the_last_eval_mod_primes_it_is_given():
     row of two primes, and the second prime of the row before, whose first prime the chain drops first."""
     n = 2 ** 15
     params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
-                       boot_precision="nj", input_holds_stc_rows=True, input_eval_primes=3)
+                       low_precision_boot=True, input_holds_stc_rows=True, input_eval_primes=3)
     params.boot_params = BootstrappingParams.for_slot_counts(False, {2 ** 14}, n=n, special_bits=5 * 61,
-                                                             precision="nj")
+                                                             low_precision=True)
     chain = params.mod_chain = ModulusChain(params)
     rows = chain.section_rows
     expected = sorted([*rows["pipeline"], *rows["boot_stc"], *rows["boot_eval"][-2:], *rows["boot_base"]])
@@ -208,18 +210,25 @@ def test_elementwise_quartic_with_one_t4_coefficient_takes_two_levels(t4, levels
     assert sum(map(sum, cols)) - sum(map(sum, out.active_cols)) == levels
 
 
+def test_a_bootstrap_with_more_stc_levels_than_the_chain_has_stc_primes_is_refused():
+    """Fused bootstraps of 5 levels give the StC section 2 primes. A plain bootstrap of 2**14 slots has 3 StC levels,
+    one per DFT level, so that chain cannot run it."""
+    n = 2 ** 15
+    params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
+                       low_precision_boot=True)
+    params.boot_params = BootstrappingParams.for_slot_counts(False, {2 ** 14}, n=n, special_bits=5 * 61,
+                                                             low_precision=True, fused_levels=5, pipeline_primes=2)
+    params.mod_chain = ModulusChain(params)
+    with pytest.raises(ValueError, match="3 StC levels"):
+        Bootstrap().infer_output_level_and_scale(HomValue(tensor_shape=(2 ** 14,), n_slots=2 ** 14), hom_params=params)
+
+
 def test_fused_bootstrap_refuses_a_slim_bootstrap():
     params = HomParams(n=2 ** 15, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, num_special_primes=5,
                        slim_boot=True)
     boot = HomFusedBootstrap([], (4, 3), 1.0, 3, 4).set_data(torch.zeros(16, 8))
     with pytest.raises(ValueError, match="needs slim_boot=False"):
         boot.infer_output_level_and_scale(HomValue(tensor_shape=(2 ** 14,)), hom_params=params)
-
-
-def test_unknown_boot_precision_is_refused():
-    with pytest.raises(ValueError, match="boot_precision must be one of"):
-        HomParams(n=2 ** 15, full_q_list_precision=((60,),), pt_scale=2 ** 30, num_special_primes=3,
-                  boot_precision="medium")
 
 
 @pytest.mark.parametrize("slim_boot, q_list", [

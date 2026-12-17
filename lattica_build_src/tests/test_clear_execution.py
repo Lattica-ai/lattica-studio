@@ -174,10 +174,11 @@ def test_serialized_clear_execution_expands_to_ring_size():
 
 
 def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
-    """Expand feeds a MatMul whose data is one block of internal_n records."""
+    """Expand feeds a MatMul whose data is one block of internal_n records. Expand takes log2(8) = 3 levels and the
+    MatMul one, so the chain has 5 primes: the output keeps the last."""
     from lattica_build.operators.ml.h_mat_mul import HomMatMul
 
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 5,
                        pt_scale=2**30, num_special_primes=1, n_slots=8)
     db = torch.randn(1, params.internal_n, 8, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     matmul = HomMatMul(dims=tuple(db.shape), mul_axis=-1)
@@ -894,6 +895,41 @@ def test_nj_ops_on_a_batch_give_each_entry_its_own_output(op_name):
     n_out_lead = out.dim() - 2
     for entry in range(3):
         torch.testing.assert_close(out.select(n_out_lead, entry), op(maps[entry]))
+
+
+@pytest.mark.parametrize("tails, s1_levels, match", [
+    ([{"kind": "conv", "stride": 1}], (7, 0), "positive ints"),
+    ([{"kind": "Conv", "stride": 1}], (4, 3), "kind must be 'conv' or 'scale'"),
+    ([{"kind": "conv"}], (4, 3), "positive int stride"),
+], ids=["empty level", "unknown kind", "no stride"])
+def test_fused_slots_to_coefs_refuses_levels_and_tails_it_cannot_run(tails, s1_levels, match):
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+
+    with pytest.raises(ValueError, match=match):
+        HomFusedSlotsToCoefs(tails, s1_levels, "natural", 2 ** 28, 1)
+
+
+def test_fused_slots_to_coefs_maps_hold_at_least_two_slices():
+    """A padded map's two halves are whole slices: a tail of one channel at one phase outputs a map of two slices, 128
+    slots, and an input map of one slice is refused. S1's levels must cover the 7 stages of the 128-value slices the
+    tails read. A conv tail without its bias is refused, and so is a layout whose phases are not a power of two."""
+    from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
+    from lattica_build.operators.ml.h_nj_conv import NjLayout
+
+    op = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (7,), "natural", 2 ** 28, 1)
+    op.set_data(torch.zeros(1, 2, 3, 3), torch.zeros(1))
+    assert op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096).tensor_shape == (128,)
+    with pytest.raises(ValueError, match="at least two slices"):
+        op.infer_output_shape(HomValue(tensor_shape=(128,)), internal_n=4096)
+    short = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (4, 2), "natural", 2 ** 28, 1)
+    short.set_data(torch.zeros(1, 2, 3, 3), torch.zeros(1))
+    with pytest.raises(ValueError, match="sum to S1's 7 stages"):
+        short.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
+    op.set_data(torch.zeros(1, 2, 3, 3))
+    with pytest.raises(ValueError, match="the tails take 2 tensors"):
+        op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
+    with pytest.raises(ValueError, match="power of two"):
+        NjLayout(1, 3)
 
 
 def test_fused_slots_to_coefs_clear_takes_fewer_channels_than_the_map_holds():

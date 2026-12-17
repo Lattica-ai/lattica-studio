@@ -25,7 +25,7 @@ from safetensors.torch import load as safetensors_load, save as safetensors_save
 
 from lattica_build.operators.composite.module_list import ModuleListHomOp
 from lattica_build.operators.composite.sequential import SequentialHomOp
-from lattica_build.params.bootstrapping_params import BOOT_PRECISIONS, BootstrappingParams
+from lattica_build.params.bootstrapping_params import FULL_PRECISION, LOW_PRECISION, BootstrappingParams
 from lattica_build.params.params import HomParams, DecompositionType, resolve_n_slots
 
 
@@ -345,8 +345,9 @@ class HomomorphicPipeline:
         first_op = leaves[0] if leaves else None
         ring_switch_input = first_op is not None and first_op.OP_TYPE == HomOpType.RingSwitch
         if ring_switch_input:
+            profile = LOW_PRECISION if hom_params.low_precision_boot else FULL_PRECISION
             hom_params.ring_switch_params = HomParams(
-                full_q_list_precision=((BOOT_PRECISIONS[hom_params.boot_precision].eval_mod_scale,),),
+                full_q_list_precision=((profile.eval_mod_scale,),),
                 n=2 ** first_op.log_n_subring,
                 pt_scale=hom_params.pt_scale,
                 decomposition_type=DecompositionType.BV,
@@ -367,8 +368,8 @@ class HomomorphicPipeline:
             slot_counts, fused_levels, complex_slots = self._bootstrap_slot_counts(hom_params)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
                 hom_params.slim_boot, slot_counts, n=hom_params.n,
-                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()), precision=hom_params.boot_precision,
-                fused_levels=fused_levels,
+                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()),
+                low_precision=hom_params.low_precision_boot, fused_levels=fused_levels,
                 pipeline_primes=sum(len(row) for row in hom_params.full_q_list_precision),
                 stc_primes=hom_params.boot_stc_primes, complex_slots=complex_slots)
         hom_params.mod_chain = ModulusChain(hom_params)
