@@ -25,6 +25,7 @@ from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.ml.h_mux_conv import HomMuxConv, HomMuxConvBnFused
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.polynomials.h_poly_indicator import HomHermiteIndicator, HomPolyIndicator
 from lattica_build.operators.polynomials.h_poly_threshold import HomPolyThreshold
 from lattica_build.operators.polynomials.h_relu import HomReLU
@@ -228,6 +229,9 @@ OPS_WITH_TARGET_OUTPUT_SCALE = {
     'poly_eval_base': (
         lambda target: HomPolyEvalBase(torch.tensor([0.2, -0.3, 0.5, 0.1]), target_output_scale=target), (32,), {}),
     'poly_eval': (lambda target: HomPolyEval(np.tanh, degree=3, target_output_scale=target), (32,), {}),
+    'poly_eval_elementwise': (
+        lambda target: HomPolyEvalElementwise((32, 4), target_output_scale=target).set_data(torch.rand(32, 4)),
+        (32,), {}),
     'poly_indicator': (
         lambda target: HomPolyIndicator(degree=4, num_bins=4, target_output_scale=target), (32,), {}),
     'hermite_indicator': (lambda target: HomHermiteIndicator(num_bins=4, target_output_scale=target), (32,), {}),
