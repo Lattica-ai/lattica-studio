@@ -50,7 +50,7 @@ class ClientModel:
     postprocess_block: bytes
     preprocessing_data: bytes
     external_axis: int | None
-    as_complex: bool
+    input_is_complex: bool
 
     @classmethod
     def from_bytes(cls, data: bytes) -> Self:
@@ -59,8 +59,8 @@ class ClientModel:
             preprocess_block=message.preprocess_block.SerializeToString(),
             postprocess_block=message.postprocess_block.SerializeToString(),
             preprocessing_data=message.preprocessing_data,
+            input_is_complex=message.input_is_complex,
             external_axis=message.pt_axis_external if message.HasField("pt_axis_external") else None,
-            as_complex=message.as_complex,
         )
 
 

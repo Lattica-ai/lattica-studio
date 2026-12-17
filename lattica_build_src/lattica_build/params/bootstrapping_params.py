@@ -114,7 +114,7 @@ class BootstrappingParams:
         return BOOT_CONFIGURATION['eval_mod_scale']
     
     @classmethod
-    def for_slot_counts(cls, real_boot: bool, slim_boot: bool, slot_counts, n: int,
+    def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int,
                         special_bits: int = 0) -> "BootstrappingParams":
         """The chain for bootstraps of these slot counts (each needs a BOOT_PARAMS_PER_N_SLOTS entry): as
         many CtS and StC levels as the deepest split, and CtS primes as wide as the widest need.
@@ -136,7 +136,7 @@ class BootstrappingParams:
         entries = [cls._n_slots_entry(n_slots) for n_slots in slot_counts]
         dft_levels = max(len(entry.dft_split) for entry in entries)
         cts_scale = max(entry.cts_scale for entry in entries)
-        params = cls(real_boot, slim_boot, dft_levels=dft_levels, cts_scale=cts_scale)
+        params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale)
         if special_bits <= LCR_MIN_SPECIAL_BITS or dft_levels == 1:
             return params
         for n_slots in slot_counts:
@@ -144,7 +144,7 @@ class BootstrappingParams:
             trace_rotations = n // (2 * n_slots)
             if len(split) < dft_levels or 2 ** split[-1] * trace_rotations > LCR_MAX_TERMS:
                 return params
-        return cls(real_boot, slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True)
+        return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True)
 
     @staticmethod
     def _n_slots_entry(n_slots: int) -> SlotCountParams:
@@ -202,7 +202,7 @@ class BootstrappingParams:
             return None
         return self._n_slots_entry(n_slots).exit_scale
 
-    def __init__(self, real_boot: bool, slim_boot: bool, dft_levels: int, cts_scale: int,
+    def __init__(self, slim_boot: bool, dft_levels: int, cts_scale: int,
                  lcr_first_cts: bool = False) -> None:
         """real_boot: the slots hold real values, so one EvalMod over the real part does
         (complex slots take two, on the real and imaginary parts); two or more real ciphertexts
@@ -217,7 +217,6 @@ class BootstrappingParams:
                     f"the bootstrap chain needs {name}, an int >= 1; got {value!r}. A pipeline's serialize sets it "
                     f"(HomParams.to_dict records it); for params built directly, for_slot_counts with the slot counts "
                     f"they bootstrap gives it.")
-        self.real_boot = real_boot
         self.slim_boot = slim_boot
         self.stc_scale = BOOT_CONFIGURATION['stc_scale']
         self.eval_mod_scale = BOOT_CONFIGURATION['eval_mod_scale']
