@@ -6,14 +6,15 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
 class HomPeriodicExtend(SlotOp):
-    """Repeats the input's period, its zero padding included, up to `length` values on the slot axis. The ciphertext
-    already repeats the period, so only the traced shape changes: no key switch and no level.
+    """Repeats the input's period, its zero padding included, up to `length` values on the slot axis, which is then the
+    output's n_slots. The ciphertext already repeats the period, so only the traced layout changes: no key switch and
+    no level.
 
     In a client section, the client repeats axis `dim` of the clear values instead.
 
     Args:
-        length: A positive multiple of n_slots (in a client section, of the axis's size). The default is the slots
-            of the section's ring, which are also the most that the homomorphic section takes.
+        length: A power of two from n_slots up to the ring's slots (in a client section, a positive multiple of the
+            axis's size). The default is the slots of the section's ring.
         dim: The axis to repeat in a client section: required there, and not allowed in the homomorphic section.
     """
 
@@ -33,14 +34,14 @@ class HomPeriodicExtend(SlotOp):
         axis = self.dim if in_client else input.n_axis
         shape = list(input.tensor_shape)
         period = shape[axis] if in_client else input.n_slots
-        # the ring bounds the length only in hom, where the values lie in its slots
-        over_ring = not in_client and self.length > internal_n
-        if shape[axis] > period or self.length % period or self.length <= 0 or over_ring:
-            bound = "" if in_client else f", up to {internal_n}"
+        # in hom the length is the output's n_slots
+        no_n_slots = not in_client and (self.length > internal_n or self.length.bit_count() != 1)
+        if shape[axis] > period or self.length % period or self.length <= 0 or no_n_slots:
+            bound = "" if in_client else f", and a power of two up to {internal_n}"
             raise ValueError(f"PeriodicExtend takes at most {period} values, the period, and a positive length that "
                              f"is a multiple of it{bound}: got {shape[axis]} values and length {self.length}")
         shape[axis] = self.length
-        return input.make_copy(tensor_shape=tuple(shape))
+        return input.make_copy(tensor_shape=tuple(shape), n_slots=input.n_slots if in_client else self.length)
 
     def forward_clear(self, input):
         value, internal_n = input_layout(self, input)

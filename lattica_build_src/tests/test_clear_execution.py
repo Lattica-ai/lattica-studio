@@ -137,6 +137,12 @@ def test_periodic_extend_clear_repeats_the_padded_period():
     torch.testing.assert_close(result, torch.tensor([2., 3., 5., 0., 2., 3., 5., 0.]))
 
 
+def test_periodic_extend_makes_the_length_the_n_slots():
+    """A sum after it takes the 8 repeated values, not one period of 4."""
+    result, _ = _slot_op_clear(SequentialHomOp(HomPeriodicExtend(8), HomSumSlots()), torch.tensor([2., 3., 5.]), 4)
+    torch.testing.assert_close(result, torch.tensor([20.]))
+
+
 def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
     """Without a length the client fills the small ring's 2^5 slots and hom its own n/2. client_post repeats rows, up
     to more than the ring's slots."""
@@ -149,10 +155,11 @@ def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
         torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
 
 
-@pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (False, 0, 8),
-                                                    (False, None, 0), (False, None, 6), (False, None, 256)])
+@pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (True, 0, 0), (True, 0, 6), (False, 0, 8),
+                                                    (False, None, 2), (False, None, 12), (False, None, 256)])
 def test_periodic_extend_rejects(in_client, dim, length):
-    """A client section without dim, hom with one, and a length that is 0, no multiple of 4, or over the 128 slots."""
+    """A client section without dim or with a length that is 0 or no multiple of 4, and hom with a dim or with a length
+    that is under n_slots, no power of two, or over the 128 slots."""
     params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
     op = HomPeriodicExtend(length, dim)
     sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
