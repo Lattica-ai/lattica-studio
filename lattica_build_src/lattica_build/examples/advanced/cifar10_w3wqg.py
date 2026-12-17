@@ -16,8 +16,9 @@ levels for them.
 All the maps are in the dense layout. Layers 2 and 3's 8 x 8 maps are in 64-value slices, one channel per slice.
 Layer 2's fills the real parts of the ring's slots, so the bootstrap keeps only the real parts. Their convs read past
 a row's end the first pixel of the next row (1 image row down at 8 x 8, 2 rows down for layer 2's stride-2 reads of
-layer 1's map). Layer 2's read above or below the map is zero, and layer 3's lands on the guard (_wrap); the network
-is trained with these convs."""
+layer 1's map). Layer 2's read above or below the map is zero, and layer 3's lands on the guard (_wrap). Layer 2's
+conv reads layer 1's map with the pixels zeroed that it would move onto the guard (GUARD_PIXELS), so its own map has
+no guard; the network is trained with these convs."""
 import dataclasses
 import json
 import math
@@ -54,6 +55,8 @@ NAMES = ("stem", "L1", "L2")
 LEVELED = (0, 1)
 # The values of a slice of layers 2 and 3's maps
 SLICE = 64
+# The pixels of layer 1's map that layer 2's conv, which reads it in slices of SLICE values, would move onto the guard
+GUARD_PIXELS = NjLayout(CONVS[1][0], LAYOUTS[1].phases, dense=True, slice_size=SLICE).guard_pixels(3, CONVS[2][1])
 # Layer 3's conv is scaled down by SHRINK, so that v * conj(v) at the bootstrap output's scale leaves the head's sums
 # room in the modulus; the head's weights take SHRINK**2 back. HEAD_SCALE is the head plaintext's scale: the logits
 # leave the head at 2**18 times the scale of v * conj(v) over the dropped prime, below 2**30 for logits up to 2**8.
@@ -117,6 +120,8 @@ class Net(torch.nn.Module):
             else:
                 s = d * torch.sin(2 * math.pi * delta * y / d) / (2 * math.pi)
                 x = _chebyshev(s / self.relus.s_max, coefs) / delta
+            if i == 1:
+                x = x * ~GUARD_PIXELS
         # layer 3's map with its guard as the imaginary part: the batch norm scales the guard and shifts only the map
         conv, norm = self.convs[-1], self.norms[-1]
         padded = _wrap(x, LAYOUTS[-1].phases)
@@ -175,7 +180,8 @@ def _head(model):
 
 
 class _Graph(HomOp):
-    def __init__(self, model, s1_levels):
+    def __init__(self, model, s1_levels, pairs=False):
+        """pairs: the bootstrap takes two images' maps, x + i y."""
         super().__init__()
         relus = model.relus
         # a bootstrap's input scale, q0 / 2**log_delta, where every conv before a bootstrap puts its output
@@ -200,7 +206,8 @@ class _Graph(HomOp):
         # the stride-2 tail reads layer 1's map in 64-value slices; S1 in one level
         self.slots_to_coefs = HomFusedSlotsToCoefs(
             [{"kind": "conv", "stride": CONVS[2][1]}], (6,), "natural", message_scale, LAYOUTS[1].phases,
-            dense=True).set_data(*_fold(model.convs[2].weight, model.norms[2], relus.deltas["L2"], delta))
+            dense=True, guard_free=True).set_data(
+            *_fold(model.convs[2].weight, model.norms[2], relus.deltas["L2"], delta))
         coefs, delta = _activation(relus, "L2")
         # layer 3's conv and batch norm, with no activation after them
         weight, bias = _fold(model.convs[3].weight, model.norms[3], torch.ones(CONVS[3][0], dtype=torch.float64),
@@ -208,7 +215,7 @@ class _Graph(HomOp):
         # two levels after the tail: the square and the head
         self.bootstrap = HomFusedBootstrap(
             [{"kind": "conv", "stride": CONVS[3][1], "s1_basis": True}], s1_levels, relus.s_max, relus.log_delta,
-            LAYOUTS[2].phases, message_scale, dense=True, levels_after=2).set_data(
+            LAYOUTS[2].phases, message_scale, dense=True, levels_after=2, pairs=pairs).set_data(
             coefs, weight * SHRINK, bias * SHRINK)
         self.conj = HomConj()
         self.square = HomMul()

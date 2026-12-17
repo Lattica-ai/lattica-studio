@@ -1,6 +1,7 @@
 """See `operators/ml/README.md` for usage details."""
 
 import functools
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -151,6 +152,25 @@ class NjLayout:
     def unpack(self, values: torch.Tensor) -> torch.Tensor:
         """Values [..., size] -> maps [..., C, 8 p, 8 p]."""
         return values[..., self.slot_map()]
+
+    def guard_pixels(self, kernel: int, stride: int) -> torch.Tensor:
+        """[8 p, 8 p] bool, for a dense map: the pixels that a kernel x kernel convolution of this stride, with
+        padding kernel // 2, moves past an end of their slice, onto the guard. With py the phases along y, the
+        convolution's tap (dy, dx) takes output slice (c, d) from input slice (a, b) moved by si rows and sj columns,
+        where stride c + dy = py si + a and stride d + dx = p sj + b: coefficient k of the input slice lands on
+        k - (row si + sj), which is past an end of the slice when it is not one of its coefficients."""
+        p = self.phases
+        py = SUB * SUB * p // self.slice_size
+        leaves = torch.zeros(py, p, self.slice_size, dtype=torch.bool)
+        coefficients = torch.arange(self.slice_size)
+        taps = range(-(kernel // 2), kernel // 2 + 1)
+        for c, d, dy, dx in itertools.product(range(py // stride), range(p // stride), taps, taps):
+            si, a = divmod(stride * c + dy, py)
+            sj, b = divmod(stride * d + dx, p)
+            landing = coefficients - (si * self.row + sj)
+            leaves[a, b] |= (landing < 0) | (landing >= self.slice_size)
+        row, column = torch.meshgrid(torch.arange(self.height), torch.arange(self.width), indexing="ij")
+        return leaves[row % py, column % p, (row // py) * SUB + column // p]
 
 
 def on_batch_axes(cls):

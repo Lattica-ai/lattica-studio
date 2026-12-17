@@ -6,8 +6,10 @@ so the stem's conv and layer 1's conv run on BATCH / 2 ciphertexts: a conv with 
 conv(a) + i conv(b). Before each activation HomSplitRealImag separates the two images (one conjugation): with the
 conv's weights halved and its bias removed, it returns [W a, W b] exactly, and the bias moves into the activation,
 channel c's polynomial p_c(u) becoming p_c(u + bias_c). The batch is then (2, BATCH / 2), image e BATCH / 2 + p at
-index (e, p). From layer 1's activation on, the ops take the batch as axes between their own leading axes and the
-slots.
+index (e, p). After layer 1's activation the server joins the two images again: layer 2's map has no guard
+(cifar10_w3wqg), so its conv, inside SlotsToCoefs, maps a + i b to map_a + i map_b, and the bootstrap's ModRaise and
+CoefsToSlots run on BATCH / 2 ciphertexts. CoefsToSlots returns the two images, and from there on the ops take the
+batch (2, BATCH / 2) as axes between their own leading axes and the slots.
 
 After the head, image b's ciphertext holds its logits in a period of PERIOD slots, so its plaintext is a polynomial
 in W**(n / PERIOD), with W the ring's variable and n the ring's slots. The server multiplies it by W**b, which is an
@@ -77,7 +79,7 @@ def _bias_into_activation(conv, activation, layout):
 
 class _Graph(w3wqg._Graph):
     def __init__(self, model, s1_levels, batch):
-        super().__init__(model, s1_levels)
+        super().__init__(model, s1_levels, pairs=True)
         if batch > N_SLOTS // PERIOD:
             raise ValueError(f"cifar10_w3wqg_batch gathers at most {N_SLOTS // PERIOD} images; got {batch}.")
         _bias_into_activation(self.stem_conv, self.stem_act, w3wqg.LAYOUTS[0])
@@ -94,7 +96,7 @@ class _Graph(w3wqg._Graph):
     def forward(self, x: HomValue) -> HomValue:
         halves = self.split(self.stem_conv(self.join_parts(x)))
         halves = self.act1(self.split(self.conv1(self.join_parts(self.stem_act(halves)))))
-        v = self.bootstrap(self.slots_to_coefs(halves))
+        v = self.bootstrap(self.slots_to_coefs(self.join_parts(halves)))
         logits = self.head(self.logits_axis(self.square(v, self.conj(v))))
         return self.gather(self.repeat(self.merge_batch(logits)))
 
