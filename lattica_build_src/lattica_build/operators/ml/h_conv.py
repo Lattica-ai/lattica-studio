@@ -50,6 +50,13 @@ class HomConvBase(HomOp):
         if any(tensor is not None and torch.as_tensor(tensor).is_complex() for tensor in tensors):
             raise ValueError(f"{type(self).__name__} weights and bias must be real")
 
+    @staticmethod
+    def _check_groups(groups, *channels):
+        """groups must divide each of the channel counts."""
+        if not isinstance(groups, int) or groups < 1 or any(count % groups for count in channels):
+            raise ValueError(f"groups must be a positive int that divides {' and '.join(map(str, channels))} channels; "
+                             f"got {groups!r}")
+
     def _set_geometry(self, kernel_size, stride, padding, dilation, image_hw=None):
         """Store kernel_size, stride, padding, dilation and image_hw as 2-tuples of ints."""
         self.kernel_size = _normalize_tuple(kernel_size, 2, "kernel_size")
@@ -80,13 +87,13 @@ class HomConvBase(HomOp):
         scale = gamma / (var + eps) ** 0.5
         return weight * (delta * scale).view(-1, 1, 1, 1), delta * (beta + (bias - mean) * scale)
 
-    def _clear_conv2d(self, x, stride, padding, groups=1):
+    def _clear_conv2d(self, x, stride, padding):
         data = self._require_clear_data()
         tensors = data if isinstance(data, tuple) else (data,)
         self._validate_parameters(*tensors)
         weight, *bias = (t.to(x) for t in tensors)
         return functional.conv2d(x, weight, *bias, stride=stride, padding=padding,
-                                 dilation=self.dilation, groups=groups)
+                                 dilation=self.dilation, groups=self.groups)
 
 
 class HomSlotConv(HomConvBase):
@@ -111,8 +118,7 @@ class HomSlotConv(HomConvBase):
         self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
         self.with_modswitch = with_modswitch
         self.bias = bias
-        if not isinstance(groups, int) or groups < 1 or self.out_channels % groups:
-            raise ValueError(f"groups must be a positive int that divides C_out = {self.out_channels}; got {groups!r}")
+        self._check_groups(groups, self.out_channels)
         self.groups = groups
         # kernel_shape holds the input channels of one group
         self.in_channels = self.kernel_shape[1] * groups
@@ -178,20 +184,11 @@ class HomConv(HomConvBase):
         self.strided = self.stride != (1, 1)
         self.stride_pitch = tuple(s * d for s, d in zip(self.stride, self.dilation))
 
-        if groups <= 0:
-            raise ValueError(f"groups must be positive, got {groups}")
+        self._check_groups(groups, in_channels, out_channels)
         if any(value <= 0 for value in self.stride):
             raise ValueError(f"stride must be positive, got {self.stride}")
         if any(value <= 0 for value in self.dilation):
             raise ValueError(f"dilation must be positive, got {self.dilation}")
-        if in_channels % groups != 0:
-            raise ValueError(
-                f"in_channels ({in_channels}) must be divisible by groups ({groups})"
-            )
-        if out_channels % groups != 0:
-            raise ValueError(
-                f"out_channels ({out_channels}) must be divisible by groups ({groups})"
-            )
 
         self.kernel_shape = (
             out_channels,
@@ -286,7 +283,6 @@ class HomConv(HomConvBase):
             # Compute the dense full-resolution result first. The strided layout is applied afterward.
             stride=1,
             padding=tuple(p * d for p, d in zip(self.padding, self.dilation)),
-            groups=self.groups,
         )
 
         result = raw_result

@@ -804,11 +804,13 @@ def test_nj_conv_clear_gives_torchs_conv_in_the_output_layout(out_channels, kern
     assert torch.all(out.reshape(-1) == layout.pack(expected))
 
 
-def test_slot_conv_refuses_groups_that_do_not_divide_its_output_channels():
+def test_convs_refuse_groups_that_do_not_divide_their_channels():
     from lattica_build.operators.ml.h_mux_conv import HomMuxConv
 
-    with pytest.raises(ValueError, match="groups must be a positive int that divides C_out = 4"):
+    with pytest.raises(ValueError, match="groups must be a positive int that divides 4 channels; got 3"):
         HomMuxConv((4, 1, 3, 3), (4, 4), padding=1, groups=3)
+    with pytest.raises(ValueError, match="groups must be a positive int that divides 3 and 4 channels; got 3"):
+        HomConv(3, 4, kernel_size=3, stride=1, padding=1, groups=3)
 
 
 def test_nj_conv_refuses_two_ciphertexts_for_a_map_that_one_holds():
