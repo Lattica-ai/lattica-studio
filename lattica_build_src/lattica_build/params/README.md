@@ -25,7 +25,7 @@ Main fields you will tune:
 | Field | Why it matters |
 | --- | --- |
 | `n` | Ring size; `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
-| `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`). |
+| `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`; with a ring switch, the small ring's). |
 | `full_q_list_precision` | Level-budget blueprint (rows/cols structure). |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
@@ -33,7 +33,6 @@ Main fields you will tune:
 | `err_std` | Encryption noise standard deviation. |
 | `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
 | `num_init_rows` | Bootstrap-oriented starting-budget cap for the primary input: initialize fewer active rows up front when the input is expected to be bootstrapped later. The rows are counted from the bottom of the chain: a fresh ciphertext holds the last `num_init_rows` rows of `full_q_list_precision`, plus the bootstrap base (and the StC rows with `slim_boot`), so the stages before the bootstrap consume the last rows. `0` keeps only the bootstrap base: nothing before the bootstrap can rescale (e.g. `HomMul(with_modswitch=False)`), and its output scale must be at most twice the bootstrap's message scale. `None` keeps all the pipeline rows. |
-| `real_boot` | Bootstrap real slots: one EvalMod over the real part (complex slots take two). Two or more real ciphertexts are bootstrapped in pairs, as the real and imaginary parts of one complex ciphertext. Default `True`. |
 | `slim_boot` | Bootstrap StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. Default `False`. |
 
 Fields populated during serialization:
@@ -42,6 +41,8 @@ Fields populated during serialization:
 - `mod_chain`.
 
 These are derived based on your graph (for example, when bootstrap or ring-switch ops appear).
+Real or complex bootstrapping is selected per operation from its traced input slot type,
+declared initially with `HomomorphicPipeline.input_is_complex`.
 
 ## Level budget: rows/cols model
 
@@ -175,7 +176,10 @@ Two distinct quantities describe slot capacity:
   packed into. Must be a power of two. When it is smaller than `internal_n`, the
   data is repeated `internal_n // n_slots` times across the full ring physical slots.
 
-Leave `n_slots` unset to pack on the full ring.
+Leave `n_slots` unset to pack on the full ring. When the pipeline starts with a
+`HomRingSwitch`, the input is encrypted in the small ring, so unset means that
+ring's slots (1024 for the default `log_n_subring=11`), and a larger `n_slots`
+raises `ValueError`.
 
 `HomParams.n_slots` is the sub-ring of the primary encrypted input. Additional
 encrypted inputs get theirs from `HomomorphicPipeline.custom_n_slots`
