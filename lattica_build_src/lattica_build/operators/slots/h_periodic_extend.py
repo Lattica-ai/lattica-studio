@@ -9,7 +9,9 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 def repeat_axis(x: torch.Tensor, length: int, dim: int) -> torch.Tensor:
     """`x` with axis `dim` repeated to `length` values, a multiple of the axis's size."""
-    return torch.cat([x] * (length // x.shape[dim]), dim)
+    repeats = [1] * x.dim()
+    repeats[dim] = length // x.shape[dim]
+    return x.repeat(repeats)
 
 
 class HomPeriodicExtend(SlotOp):
