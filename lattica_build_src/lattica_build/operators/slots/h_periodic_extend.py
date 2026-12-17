@@ -21,13 +21,13 @@ class HomPeriodicExtend(SlotOp):
 
     def __init__(self, length: int | None = None, dim: int | None = None) -> None:
         super().__init__()
-        self._length = length
+        self._given_length = length
         self.length = length
         self.dim = dim
 
     def infer_output_shape(self, input: HomValue, internal_n: int, **kwargs) -> HomValue:
         # Set on every trace, as the same op can be built for another ring. The serialized op holds the number.
-        self.length = internal_n if self._length is None else self._length
+        self.length = internal_n if self._given_length is None else self._given_length
         in_client = input.n_axis is None
         if in_client == (self.dim is None):
             raise ValueError(f"PeriodicExtend needs dim in a client section, and takes none in hom: got dim={self.dim}")
