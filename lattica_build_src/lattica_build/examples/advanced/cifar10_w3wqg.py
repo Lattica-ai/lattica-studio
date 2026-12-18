@@ -244,6 +244,8 @@ class Pipeline(resnet20.Pipeline):
     # S1 of 64-value slices: six stages
     S1_LEVELS = (3, 3)
     WEIGHTS = DATA / "cifar10_w3wqg.pt"
+    # The client sends pixels in [0, 1]
+    PIXEL_MAX = 1
 
     def _load_model(self):
         model = Net(self.RELUS).double()
@@ -263,7 +265,7 @@ class Pipeline(resnet20.Pipeline):
         # v * conj(v) has a zero imaginary part that the graph does not drop, so the logits are complex: the client
         # keeps them as they are, without resnet20's softmax
         self._model = self._load_model()
-        scale, shift = resnet20._normalization(self.pack_image)
+        scale, shift = resnet20._normalization(self.pack_image, self.PIXEL_MAX)
         pipeline = HomomorphicPipeline(
             client_pre=[HomConstMul(dims=scale.shape).set_data(scale), HomConstAdd(dims=shift.shape).set_data(shift)],
             hom=self.build_graph(),

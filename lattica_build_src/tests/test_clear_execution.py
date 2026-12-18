@@ -641,12 +641,12 @@ def test_cifar10_w3wqg_gives_its_torch_models_logits():
 def test_cifar10_w3wqg_batch_logits_are_each_images_alone():
     """cifar10_w3wqg_batch on 4 images: Pipeline.logits reads, from its one output, cifar10_w3wqg's logits on each
     image alone."""
-    from lattica_build.examples.advanced import cifar10_w3wqg, cifar10_w3wqg_batch, resnet20
+    from lattica_build.examples.advanced import cifar10_w3wqg, cifar10_w3wqg_batch
 
     class Batch(cifar10_w3wqg_batch.Pipeline):
         BATCH = 4
 
-    images = [resnet20.Pipeline.load_cifar_sample(i)[0] for i in range(4)]
+    images = [Batch.load_cifar_sample(i)[0] for i in range(4)]
     batch, single = Batch(), cifar10_w3wqg.Pipeline()
     out = batch.build_pipeline().forward_clear(torch.stack([batch.pack_image(x) for x in images]),
                                                hom_params=batch.build_params())
