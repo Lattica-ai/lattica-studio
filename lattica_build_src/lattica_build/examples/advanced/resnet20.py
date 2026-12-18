@@ -234,11 +234,11 @@ class _ResnetGraph(HomOp):
 
 
 def _normalization(pack_image) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-slot scale and shift that turn the client's raw 0-255 pixels, packed by pack_image, into
-    (x / 255 - mean) / std; zero off the image's slots."""
+    """Per-slot scale and shift that turn the client's pixels in [0, 1], packed by pack_image, into (x - mean) / std;
+    zero off the image's slots."""
     mean, std = torch.tensor(CIFAR10_MEAN, dtype=torch.float64), torch.tensor(CIFAR10_STD, dtype=torch.float64)
     ones = torch.ones(3, 32, 32, dtype=torch.float64)
-    return pack_image(ones / (255 * std)[:, None, None]), pack_image(ones * (-mean / std)[:, None, None])
+    return pack_image(ones / std[:, None, None]), pack_image(ones * (-mean / std)[:, None, None])
 
 
 def _download_weights() -> dict[str, torch.Tensor]:
@@ -268,7 +268,7 @@ class Pipeline(PipelineWrapper):
         self._model = self._load_model()
         scale, shift = _normalization(self.pack_image)
         pipeline = HomomorphicPipeline(
-            # The client normalizes the raw pixels it packed, and turns the logits into probabilities.
+            # The client normalizes the pixels it packed, and turns the logits into probabilities.
             client_pre=[
                 HomConstMul(dims=scale.shape).set_data(scale),
                 HomConstAdd(dims=shift.shape).set_data(shift),
@@ -290,21 +290,21 @@ class Pipeline(PipelineWrapper):
 
     @staticmethod
     def load_cifar_sample(index=None):
-        """A test image as the client sends it, raw 0-255 pixels as float64 (3, 32, 32), and its class.
+        """A test image as the client sends it, pixels in [0, 1] as float64 (3, 32, 32), and its class.
         index None picks a random image."""
         with CIFAR_BATCH.open("rb") as batch_file:
             batch = pickle.load(batch_file, encoding="bytes")
         if index is None:
             index = random.randrange(len(batch[b"labels"]))
-        image = torch.tensor(batch[b"data"][index], dtype=torch.float64).reshape(3, 32, 32)
+        image = torch.tensor(batch[b"data"][index], dtype=torch.float64).reshape(3, 32, 32) / 255
         return image, CIFAR10_CLASSES[int(batch[b"labels"][index])]
 
     @staticmethod
     def normalize(image):
-        """Raw 0-255 pixels as the torch model reads them: (x / 255 - mean) / std."""
+        """Pixels in [0, 1] as the torch model reads them: (x - mean) / std."""
         mean = torch.tensor(CIFAR10_MEAN, dtype=torch.float64)[:, None, None]
         std = torch.tensor(CIFAR10_STD, dtype=torch.float64)[:, None, None]
-        return (image / 255 - mean) / std
+        return (image - mean) / std
 
     @staticmethod
     def pack_image(image):
