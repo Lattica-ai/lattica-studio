@@ -1,17 +1,18 @@
-"""A CIFAR-10 network with one bootstrap at N = 2**15, trained for this pipeline with per-channel degree-4
-activations. A 3 x 3 conv of 16 channels on the 32 x 32 image (the stem), then three 3 x 3 conv layers: 64 channels at
-16 x 16 (stride 2, in 8 groups: output channel o reads the 2 input channels of group o // 8), then 256 at 8 x 8
-(stride 2, then 1). Each conv has batch norm, and all but layer 3's an activation. Layer 3 feeds a spectrum head: per
-channel c, its 8 x 8 map and its guard form the slice polynomial Z_c(Y) of 64 coefficients with Y**64 = i, and the
-head is linear in |Z_c(y)|**2 / 64 at the 64 roots y of Y**64 = i, with a batch norm per feature that folds into its
-weights.
+"""A CIFAR-10 network with one bootstrap at N = 2**15, trained for this pipeline with per-channel degree-4 activations.
+A conv of 16 channels on the 32 x 32 image (the stem), with a plus-shaped kernel: the center row and column of a 3 x 3
+kernel. Then three 3 x 3 conv layers: 64 channels at 16 x 16 (stride 2, in 16 groups: output channel o reads input
+channel o // 4), then 256 at 8 x 8 (stride 2, then 1). Each conv has batch norm, and all but layer 3's an activation.
+Layer 3 feeds a spectrum head: per channel c, its 8 x 8 map and its guard form the slice polynomial Z_c(Y) of 64
+coefficients with Y**64 = i, and the head is linear in |Z_c(y)|**2 / 64 at the 64 roots y of Y**64 = i, with a batch
+norm per feature that folds into its weights.
 
-The stem and layer 1 run on the fresh input's levels: the stem's conv and activation, then layer 1's conv (in the slot
-domain, zero padding) and activation, then one SlotsToCoefs with layer 2's conv as its tail, which runs S1 in one
-level. Layer 2's activation runs after the bootstrap's EvalMod, and layer 3's conv in the bootstrap's SlotsToCoefs,
-which runs only S1: that leaves Z_c at S1's points in the slots, slot 64 c + t holding Z_c(z_t) with
-z_t = exp(2 pi i 5**t / 256). The head is then v * conj(v), one product, and a HomLinear, and the bootstrap keeps two
-levels for them.
+The client packs one copy of the image per color and stem tap, shifted by the tap (tap_copies), so the stem's conv is a
+1 x 1 conv of the copies. The stem and layer 1 run on the fresh input's levels: the stem's conv and activation, then
+layer 1's conv (in the slot domain, zero padding) and activation, then one SlotsToCoefs with layer 2's conv as its tail,
+which runs S1 in one level. Layer 2's activation runs after the bootstrap's EvalMod, and layer 3's conv in the
+bootstrap's SlotsToCoefs, which runs only S1: that leaves Z_c at S1's points in the slots, slot 64 c + t holding
+Z_c(z_t) with z_t = exp(2 pi i 5**t / 256). The head is then v * conj(v), one product, and a HomLinear, and the
+bootstrap keeps two levels for them.
 
 All the maps are in the dense layout. Layers 2 and 3's 8 x 8 maps are in 64-value slices, one channel per slice.
 Layer 2's fills the real parts of the ring's slots, so the bootstrap keeps only the real parts. Their convs read past
@@ -45,8 +46,10 @@ from lattica_build.params.bootstrapping_params import LOW_PRECISION
 
 # Per conv, its output channels and stride: the stem's, then layers 1 to 3
 CONVS = ((16, 1), (64, 2), (256, 2), (256, 1))
+# The stem kernel's taps (dy, dx): the center row and column of its 3 x 3 kernel, whose corners are zero
+STEM_TAPS = ((0, 0), (0, -1), (0, 1), (-1, 0), (1, 0))
 # The groups of layer 1's conv
-GROUPS = 8
+GROUPS = 16
 # The map of each activation, the stem's first
 LAYOUTS = (NjLayout(16, 4, dense=True), NjLayout(64, 2, dense=True), NjLayout(256, 1, dense=True))
 # The activation positions of Relus, the stem's first
@@ -134,6 +137,15 @@ class Net(torch.nn.Module):
         return self.head.fc(self.head.norm(power.flatten(1)))
 
 
+def tap_copies(image):
+    """An RGB (3, H, W) image as its shifted copies [3 len(STEM_TAPS), H, W]: copy len(STEM_TAPS) c + t is channel c
+    shifted by tap t = (dy, dx), so its pixel (y, x) is the image's (y + dy, x + dx), zero off the image. The stem's
+    conv of the image is then a 1 x 1 conv of the copies."""
+    h, w = image.shape[-2:]
+    wide = torch.nn.functional.pad(image, (1, 1, 1, 1))
+    return torch.stack([wide[c, 1 + dy:1 + dy + h, 1 + dx:1 + dx + w] for c in range(3) for dy, dx in STEM_TAPS])
+
+
 def _activation(relus, name):
     """Activation name's Chebyshev coefficients [C, 5], and the delta per channel that the next layer divides the
     activation's output by. The activation is divided per channel by its x**4 coefficient, so that its T_4 coefficient
@@ -189,9 +201,10 @@ class _Graph(HomOp):
         image_hw = (layout.height, layout.width)
         weight, bias = _fold(model.convs[0].weight, model.norms[0], relus.deltas["stem"],
                              torch.ones(3, dtype=torch.float64))
-        kernel = resnet20.on_copies(weight)
-        self.stem_conv = HomNjConv(kernel.shape, image_hw, padding=(1, 0), bias=True,
-                                   dense=layout.dense).set_data(kernel, bias)
+        # the 1 x 1 kernel on tap_copies: tap t = (dy, dx) of color c is copy len(STEM_TAPS) c + t
+        kernel = torch.stack([weight[:, c, 1 + dy, 1 + dx] for c in range(3) for dy, dx in STEM_TAPS], dim=1)
+        kernel = kernel[:, :, None, None]
+        self.stem_conv = HomNjConv(kernel.shape, image_hw, bias=True, dense=layout.dense).set_data(kernel, bias)
         self.stem_act, delta = _activation_op(relus, 0)
         # layer 1's grouped conv as a dense one, zero between the groups
         grouped = model.convs[1].weight.detach()
@@ -261,9 +274,9 @@ class Pipeline(resnet20.Pipeline):
 
     @staticmethod
     def pack_image(image):
-        """An RGB (3, 32, 32) image as the slot vector the client encrypts: its nine shifted copies (resnet20.x_copies)
-        as the channels of a map in LAYOUTS[0] (zero-padded to its channels), in natural order."""
-        return LAYOUTS[0].pack(resnet20.x_copies(image))
+        """An RGB (3, 32, 32) image as the slot vector the client encrypts: its 15 shifted copies (tap_copies) as the
+        channels of a map in LAYOUTS[0] (zero-padded to its channels), in natural order."""
+        return LAYOUTS[0].pack(tap_copies(image))
 
     def verify_results(self, actual, expected):
         super().verify_results(actual.real, expected)
