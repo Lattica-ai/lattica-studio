@@ -24,7 +24,8 @@ This folder contains FHE lifecycle operators that change ciphertext state (level
   maps, and a convolution tail reads past a row's end into the next row of the slice's sub-image; with
   `padded_tails` the tails read the map in the padded layout instead. With `guard_free` the tails read a dense map
   without the pixels that their convolutions move past a slice's end (`NjLayout.guard_pixels`), so the output has no
-  guard and the input may hold two maps, `a + i b`.
+  guard and the input may hold two maps, `a + i b`; `HomFusedBootstrap` takes two such maps with `pairs` and returns
+  each one's output on a new first axis.
   A convolution tail with `"s1_basis": True` outputs its map's slices evaluated at S1's points instead, one value
   per slot, for ops that work on those values; `levels_after` is the number of levels the bootstrap keeps for the
   ops after it.

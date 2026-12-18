@@ -192,7 +192,8 @@ def _head(model):
 
 
 class _Graph(HomOp):
-    def __init__(self, model, s1_levels):
+    def __init__(self, model, s1_levels, pairs=False):
+        """pairs: the bootstrap takes two images' maps, x + i y."""
         super().__init__()
         relus = model.relus
         # a bootstrap's input scale, q0 / 2**log_delta, where every conv before a bootstrap puts its output
@@ -227,7 +228,7 @@ class _Graph(HomOp):
         # two levels after the tail: the square and the head
         self.bootstrap = HomFusedBootstrap(
             [{"kind": "conv", "stride": CONVS[3][1], "s1_basis": True}], s1_levels, relus.s_max, relus.log_delta,
-            LAYOUTS[2].phases, message_scale, dense=True, levels_after=2).set_data(
+            LAYOUTS[2].phases, message_scale, dense=True, levels_after=2, pairs=pairs).set_data(
             coefs, weight * SHRINK, bias * SHRINK)
         self.conj = HomConj()
         self.square = HomMul()
