@@ -609,7 +609,7 @@ def test_resnet_composite_example_matches_pretrained_model():
             resnet20.Pipeline.normalize(raw_image).to(torch.float32).reshape(1, 3, 32, 32)
         ).argmax(dim=-1).item()
 
-    # The client packs the raw pixels; client_pre normalizes them and client_post leaves
+    # The client packs the pixels in [0, 1]; client_pre normalizes them and client_post leaves
     # the ten class probabilities.
     result = pipeline.forward_clear(
         example.pack_image(raw_image),
@@ -641,12 +641,12 @@ def test_cifar10_w3wqg_gives_its_torch_models_logits():
 def test_cifar10_w3wqg_batch_logits_are_each_images_alone():
     """cifar10_w3wqg_batch on 4 images: Pipeline.logits reads, from its one output, cifar10_w3wqg's logits on each
     image alone."""
-    from lattica_build.examples.advanced import cifar10_w3wqg, cifar10_w3wqg_batch
+    from lattica_build.examples.advanced import cifar10_w3wqg, cifar10_w3wqg_batch, resnet20
 
     class Batch(cifar10_w3wqg_batch.Pipeline):
         BATCH = 4
 
-    images = [Batch.load_cifar_sample(i)[0] for i in range(4)]
+    images = [resnet20.Pipeline.load_cifar_sample(i)[0] for i in range(4)]
     batch, single = Batch(), cifar10_w3wqg.Pipeline()
     out = batch.build_pipeline().forward_clear(torch.stack([batch.pack_image(x) for x in images]),
                                                hom_params=batch.build_params())

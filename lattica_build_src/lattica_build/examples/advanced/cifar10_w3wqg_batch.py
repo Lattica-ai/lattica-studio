@@ -114,7 +114,7 @@ class Pipeline(w3wqg.Pipeline):
 
     def build_pipeline(self):
         self._model = self._load_model()
-        scale, shift = resnet20._normalization(self.pack_image, self.PIXEL_MAX)
+        scale, shift = resnet20._normalization(self.pack_image)
         # The constants are the same for every image, so one copy of them broadcasts over the batch.
         dims = (1, scale.shape[-1])
         return HomomorphicPipeline(

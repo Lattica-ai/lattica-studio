@@ -233,12 +233,12 @@ class _ResnetGraph(HomOp):
         return self.head(x)
 
 
-def _normalization(pack_image, pixel_max) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-slot scale and shift that turn the client's pixels in [0, pixel_max], packed by pack_image, into
-    (x / pixel_max - mean) / std; zero off the image's slots."""
+def _normalization(pack_image) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per-slot scale and shift that turn the client's pixels in [0, 1], packed by pack_image, into (x - mean) / std;
+    zero off the image's slots."""
     mean, std = torch.tensor(CIFAR10_MEAN, dtype=torch.float64), torch.tensor(CIFAR10_STD, dtype=torch.float64)
     ones = torch.ones(3, 32, 32, dtype=torch.float64)
-    return pack_image(ones / (pixel_max * std)[:, None, None]), pack_image(ones * (-mean / std)[:, None, None])
+    return pack_image(ones / std[:, None, None]), pack_image(ones * (-mean / std)[:, None, None])
 
 
 def _download_weights() -> dict[str, torch.Tensor]:
@@ -251,8 +251,6 @@ def _download_weights() -> dict[str, torch.Tensor]:
 class Pipeline(PipelineWrapper):
     RELUS = _least_squares_relus()
     S1_LEVELS = (4, 3)
-    # The client sends pixels in [0, PIXEL_MAX]: raw 0-255 pixels
-    PIXEL_MAX = 255
 
     def _load_model(self):
         # chenyaofo's cifar10_resnet20 architecture takes pytorchcv's entries by position: they come in the same
@@ -268,9 +266,9 @@ class Pipeline(PipelineWrapper):
 
     def build_pipeline(self):
         self._model = self._load_model()
-        scale, shift = _normalization(self.pack_image, self.PIXEL_MAX)
+        scale, shift = _normalization(self.pack_image)
         pipeline = HomomorphicPipeline(
-            # The client normalizes the raw pixels it packed, and turns the logits into probabilities.
+            # The client normalizes the pixels it packed, and turns the logits into probabilities.
             client_pre=[
                 HomConstMul(dims=scale.shape).set_data(scale),
                 HomConstAdd(dims=shift.shape).set_data(shift),
@@ -290,23 +288,23 @@ class Pipeline(PipelineWrapper):
                          num_special_primes=N_SPECIAL_PRIMES, n_slots=N // 2,
                          low_precision_boot=True, input_holds_stc_rows=True)
 
-    @classmethod
-    def load_cifar_sample(cls, index=None):
-        """A test image as the client sends it, pixels in [0, PIXEL_MAX] as float64 (3, 32, 32), and its class.
+    @staticmethod
+    def load_cifar_sample(index=None):
+        """A test image as the client sends it, pixels in [0, 1] as float64 (3, 32, 32), and its class.
         index None picks a random image."""
         with CIFAR_BATCH.open("rb") as batch_file:
             batch = pickle.load(batch_file, encoding="bytes")
         if index is None:
             index = random.randrange(len(batch[b"labels"]))
-        image = torch.tensor(batch[b"data"][index], dtype=torch.float64).reshape(3, 32, 32) * cls.PIXEL_MAX / 255
+        image = torch.tensor(batch[b"data"][index], dtype=torch.float64).reshape(3, 32, 32) / 255
         return image, CIFAR10_CLASSES[int(batch[b"labels"][index])]
 
-    @classmethod
-    def normalize(cls, image):
-        """Pixels in [0, PIXEL_MAX] as the torch model reads them: (x / PIXEL_MAX - mean) / std."""
+    @staticmethod
+    def normalize(image):
+        """Pixels in [0, 1] as the torch model reads them: (x - mean) / std."""
         mean = torch.tensor(CIFAR10_MEAN, dtype=torch.float64)[:, None, None]
         std = torch.tensor(CIFAR10_STD, dtype=torch.float64)[:, None, None]
-        return (image / cls.PIXEL_MAX - mean) / std
+        return (image - mean) / std
 
     @staticmethod
     def pack_image(image):
