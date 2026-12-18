@@ -3,6 +3,7 @@ import math
 
 import numpy as np
 import pytest
+import torch
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
@@ -10,12 +11,13 @@ from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
+from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
 from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.bootstrapping_params import BootstrappingParams
-from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import ModulusChain, infer_optional_modswitch, init_active_rows_cols
 from lattica_build.params.params import HomParams
 
 
@@ -135,6 +137,64 @@ def test_a_chain_row_wider_than_the_word_limit_is_refused():
     params = HomParams(n=2 ** 14, full_q_list_precision=((63, 32),), pt_scale=2 ** 30, num_special_primes=1)
     with pytest.raises(ValueError, match="at most 62 bits"):
         ModulusChain(params)
+
+
+def test_low_precision_chain_fits_n_2_15_and_a_fused_bootstrap_lands_on_q0():
+    """The low-precision chain at N = 2**15 (bootstraps at 2**12 to 2**14 slots, one pipeline word of two 26-bit
+    primes, 5 special primes of 61 bits) keeps every word below 2**62. A fresh input holding the StC rows and a fused
+    bootstrap's activation, S1 and tails both have 7 levels, for which the chain gets 4 StC primes (2 for a bootstrap of
+    5 levels): the bootstrap's output is on q0 alone, at its target scale.
+    A bootstrap of 3 levels, fewer than the 4 StC primes, leaves the first StC prime out: EvalMod ends at the second
+    one's scale, and the output holds the pipeline's word and the base word. Serialization keeps the profile and the
+    special primes. A rescale of the output on q0 alone is refused."""
+    n = 2 ** 15
+    params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
+                       low_precision_boot=True, input_holds_stc_rows=True)
+    params.boot_params = BootstrappingParams.for_slot_counts(False, {2 ** 12, 2 ** 13, 2 ** 14}, n=n,
+                                                             special_bits=5 * 61, low_precision=True, fused_levels=7,
+                                                             pipeline_primes=2)
+    assert params.boot_params.stc_primes == 4
+    assert BootstrappingParams.for_slot_counts(False, {2 ** 14}, n=n, special_bits=5 * 61, low_precision=True,
+                                               fused_levels=5, pipeline_primes=2).stc_primes == 2
+    chain = params.mod_chain = ModulusChain(params)
+    rows = chain.section_rows
+    q_rows = [row for name in rows if name != "special_primes" for row in rows[name]]
+    assert all(math.prod(chain.factors_per_row[row]) < 2 ** 62 for row in q_rows)
+    _, cols = init_active_rows_cols(params)
+    assert sum(map(sum, cols)) == 7 + 1
+    q0 = HomValue(tensor_shape=(2 ** 14,), active_rows=rows["boot_base"], active_cols=[[0, 1]], pt_scale=2 ** 28)
+    boot = HomFusedBootstrap([{"kind": "scale"}], (4, 3), 1.0, 3, 4, 2 ** 28).set_data(
+        torch.zeros(16, 15), torch.ones(16))
+    out = boot.infer_output_level_and_scale(q0, hom_params=params)
+    assert (out.active_rows, out.active_cols, out.pt_scale) == (rows["boot_base"], [[0, 1]], 2 ** 28)
+    with pytest.raises(ValueError, match="no level left"):
+        infer_optional_modswitch(params, out, True, None, None)
+    out = HomFusedBootstrap([], (4, 3), 1.0, 3, 4).set_data(torch.zeros(16, 8)).infer_output_level_and_scale(
+        q0, hom_params=params)
+    assert (out.active_rows, out.pt_scale) == (rows["pipeline"] + rows["boot_base"],
+                                               chain.factors_per_row[rows["boot_stc"][0]][1])
+    back = HomParams.from_dict({**params.to_dict(), "bootstrapping": True})
+    assert back.boot_params.q_list_precision == params.boot_params.q_list_precision
+    assert back.num_special_primes == 5
+
+
+def test_a_bootstrap_with_more_stc_levels_than_the_chain_has_stc_primes_is_refused():
+    """Fused bootstraps of 5 levels give the StC section 2 primes. A plain bootstrap of 2**14 slots has 3 StC levels,
+    one per DFT level, so that chain cannot run it."""
+    n = 2 ** 15
+    params = HomParams(n=n, full_q_list_precision=((52, 26),), pt_scale=2 ** 26, n_slots=2 ** 14, num_special_primes=5,
+                       low_precision_boot=True)
+    params.boot_params = BootstrappingParams.for_slot_counts(False, {2 ** 14}, n=n, special_bits=5 * 61,
+                                                             low_precision=True, fused_levels=5, pipeline_primes=2)
+    params.mod_chain = ModulusChain(params)
+    with pytest.raises(ValueError, match="3 StC levels"):
+        Bootstrap().infer_output_level_and_scale(HomValue(tensor_shape=(2 ** 14,), n_slots=2 ** 14), hom_params=params)
+
+
+def test_fused_bootstrap_refuses_a_real_bootstrap():
+    boot = HomFusedBootstrap([], (4, 3), 1.0, 3, 4).set_data(torch.zeros(16, 8))
+    with pytest.raises(ValueError, match="takes a complex input"):
+        boot.infer_output_shape(HomValue(tensor_shape=(2 ** 14,)), internal_n=2 ** 14)
 
 
 @pytest.mark.parametrize("slim_boot, q_list", [
