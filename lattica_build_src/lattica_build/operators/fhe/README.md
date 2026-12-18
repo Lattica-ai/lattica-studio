@@ -20,8 +20,14 @@ This folder contains FHE lifecycle operators that change ciphertext state (level
 - `HomFusedBootstrap` runs a per-channel activation after EvalMod, then `HomFusedSlotsToCoefs`'s tails: convolutions
   or per-channel scales of the activation's map, each output coefficient-encoded for the next bootstrap. The
   activation's coefficients take EvalMod's output, a sine of the value, so they hold the inverse sine. On a dense
-  `NjLayout` map the bootstrap keeps the slots' real parts, and a convolution tail reads past a row's end into the
-  next row of the slice's sub-image; with `padded_tails` the tails read the map in the padded layout instead.
+  `NjLayout` map the bootstrap keeps the slots' real parts, the tails read the map in the slices of their output
+  maps, and a convolution tail reads past a row's end into the next row of the slice's sub-image; with
+  `padded_tails` the tails read the map in the padded layout instead. With `guard_free` the tails read a dense map
+  without the pixels that their convolutions move past a slice's end (`NjLayout.guard_pixels`), so the output has no
+  guard and the input may hold two maps, `a + i b`.
+  A convolution tail with `"s1_basis": True` outputs its map's slices evaluated at S1's points instead, one value
+  per slot, for ops that work on those values; `levels_after` is the number of levels the bootstrap keeps for the
+  ops after it.
 
 ## Shape and scale notes
 

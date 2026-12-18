@@ -6,12 +6,14 @@ import torch
 
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
-from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices
-from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
+from lattica_build.operators.ml.h_nj_conv import NjLayout, bit_reverse_slices, on_batch_axes
+from lattica_build.operators.polynomials.h_poly_eval_elementwise import (HomPolyEvalElementwise, infer_elementwise,
+                                                                        is_uniform_quartic)
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
+@on_batch_axes
 class HomFusedBootstrap(HomFusedSlotsToCoefs):
     """A bootstrap of a coefficient-encoded map, with an activation and the next linear layers inside: complex for a
     padded map, of the real parts for a dense one. It needs a complex input and slim_boot=False.
@@ -30,7 +32,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     Levels: after EvalMod the ciphertext holds the StC rows, the pipeline's and the base word; the activation's levels,
     then (with tails) one per S1 level and one for the tails come from those rows in order. With fewer levels than the
     chain has StC primes, the ciphertext holds only the last StC primes, as many as the levels. EvalMod ends at the
-    scale of the activation's first prime. Without tails the output keeps it; with tails it is target_output_scale.
+    scale of the activation's first prime. Without tails the output has the activation's scale (infer_elementwise);
+    with tails it is target_output_scale.
 
     Args:
         tails: The tails, as HomFusedSlotsToCoefs's; [] for the activation's values.
@@ -41,19 +44,25 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         target_output_scale: The tails' output scale: required with tails, None without.
         pad: The layouts' pad (NjLayout).
         dense, padded_tails: As HomFusedSlotsToCoefs's.
+        levels_after: The levels the graph uses on the output before the next bootstrap. The bootstrap keeps them:
+            its output holds that many primes more than q0.
     """
 
     OP_TYPE = HomOpType.FusedBootstrap
 
     def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int, phases: int,
                  target_output_scale: int | None = None, pad: int = 1, dense: bool = False,
-                 padded_tails: bool = False) -> None:
+                 padded_tails: bool = False, levels_after: int = 0) -> None:
         # EvalMod leaves the values in S1 order
         super().__init__(tails, s1_levels, "s1", target_output_scale, phases, pad, dense, padded_tails)
         if bool(tails) != (target_output_scale is not None):
             raise ValueError("HomFusedBootstrap takes a target_output_scale with tails and none without")
         self.activation_bound = activation_bound
         self.log_delta = log_delta
+        self.levels_after = levels_after
+
+    def own_axes(self):
+        return 1
 
     def infer_output_is_complex(self, input: HomValue) -> bool:
         # the tails' maps are coefficient-encoded; the activation's values are real
@@ -78,15 +87,18 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
 
     def levels_after_eval_mod(self) -> int:
-        """The levels the bootstrap runs after EvalMod: the activation's and, with tails, one per S1 level and one for
-        the tails."""
-        activation_levels = math.ceil(math.log2(self._data()[0].shape[-1]))
-        return activation_levels + (len(self.s1_levels) + 1 if self.tails else 0)
+        """The levels after EvalMod up to the next bootstrap: the activation's, with tails one per S1 level and one for
+        the tails, and levels_after."""
+        activation = self._data()[0]
+        activation_levels = 2 if is_uniform_quartic(activation) else math.ceil(math.log2(activation.shape[-1]))
+        return activation_levels + (len(self.s1_levels) + 1 if self.tails else 0) + self.levels_after
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
         if hom_params.slim_boot:
             raise ValueError("HomFusedBootstrap needs slim_boot=False")
         mod_chain = hom_params.mod_chain
+        activation = self._data()[0]
+        tail_levels = len(self.s1_levels) + 1 if self.tails else 0
         num_levels = self.levels_after_eval_mod()
         stc_rows = mod_chain.section_rows["boot_stc"]
         rows = stc_rows + mod_chain.section_rows["pipeline"] + mod_chain.section_rows["boot_base"]
@@ -101,7 +113,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         first_row, first_col = stc_primes[left_out]
         output = input.make_copy(active_rows=[rows[i] for i in held], active_cols=[cols[i] for i in held],
                                  pt_scale=mod_chain.factors_per_row[rows[first_row]][first_col])
-        output = infer_modswitch_by_num_levels(hom_params, output, num_levels=num_levels, rows_budget=None)
+        output = infer_elementwise(hom_params, output, activation, rows_budget=None)
+        output = infer_modswitch_by_num_levels(hom_params, output, num_levels=tail_levels, rows_budget=None)
         return output if self.target_output_scale is None else output.make_copy(pt_scale=self.target_output_scale)
 
     def forward_clear(self, input):
@@ -115,5 +128,5 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         polynomials = HomPolyEvalElementwise(dims=(layout.channels, 1, 1, activation.shape[1])).set_data(activation)
         x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
         if not self.tails:
-            return bit_reverse_slices(layout.pack(x))
+            return bit_reverse_slices(layout.pack(x), layout.slice_size)
         return self._apply_tails(x, layout, tails_data)
