@@ -609,7 +609,7 @@ def test_resnet_composite_example_matches_pretrained_model():
             resnet20.Pipeline.normalize(raw_image).to(torch.float32).reshape(1, 3, 32, 32)
         ).argmax(dim=-1).item()
 
-    # The client packs the raw pixels; client_pre normalizes them and client_post leaves
+    # The client packs the pixels in [0, 1]; client_pre normalizes them and client_post leaves
     # the ten class probabilities.
     result = pipeline.forward_clear(
         example.pack_image(raw_image),
