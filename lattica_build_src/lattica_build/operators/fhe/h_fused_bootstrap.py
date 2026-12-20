@@ -49,6 +49,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         dense, padded_tails: As HomFusedSlotsToCoefs's.
         levels_after: The levels the graph uses on the output before the next bootstrap. The bootstrap keeps them:
             its output holds that many primes more than q0.
+        short_cosine: Use a degree-12 cosine and four double angles for the low-precision profile.
+            This changes the approximation error, with the same eight levels. The default keeps the profile's fit.
         pairs: The input holds two dense maps, x + i y, that fill the ring's slots, as above.
     """
 
@@ -56,7 +58,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
 
     def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int, phases: int,
                  target_output_scale: int | None = None, pad: int = 1, dense: bool = False,
-                 padded_tails: bool = False, levels_after: int = 0, pairs: bool = False) -> None:
+                 padded_tails: bool = False, levels_after: int = 0, pairs: bool = False,
+                 short_cosine: bool = False) -> None:
         # EvalMod leaves the values in S1 order
         super().__init__(tails, s1_levels, "s1", target_output_scale, phases, pad, dense, padded_tails)
         if bool(tails) != (target_output_scale is not None):
@@ -64,6 +67,8 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         if pairs and not dense:
             raise ValueError("pairs takes two maps in the dense layout")
         self.pairs = pairs
+        # Omit the optional field from existing serialized graphs.
+        self.short_cosine = True if short_cosine else None
         self.activation_bound = activation_bound
         self.log_delta = log_delta
         self.levels_after = levels_after
