@@ -8,8 +8,9 @@ conv's weights halved and its bias removed, it returns [W a, W b] exactly, and t
 channel c's polynomial p_c(u) becoming p_c(u + bias_c). The batch is then (2, BATCH / 2), image e BATCH / 2 + p at
 index (e, p). After layer 1's activation the server joins the two images again: layer 2's map has no guard
 (cifar10_w3wqg), so its conv, inside SlotsToCoefs, maps a + i b to map_a + i map_b, and the bootstrap's ModRaise and
-CoefsToSlots run on BATCH / 2 ciphertexts. CoefsToSlots returns the two images, and from there on the ops take the
-batch (2, BATCH / 2) as axes between their own leading axes and the slots.
+CoefsToSlots run on BATCH / 2 ciphertexts. CoefsToSlots separates the two images. Once v * conj(v) gives real
+power spectra, the server pairs them again for one matrix multiplication per pair, then splits the scores back
+into the original image order.
 
 After the head, image b's ciphertext holds its logits in a period of PERIOD slots, so its plaintext is a polynomial
 in W**(n / PERIOD), with W the ring's variable and n the ring's slots. The server multiplies it by W**b, which is an
@@ -97,7 +98,8 @@ class _Graph(w3wqg._Graph):
         halves = self.split(self.stem_conv(self.join_parts(x)))
         halves = self.act1(self.split(self.conv1(self.join_parts(self.stem_act(halves)))))
         v = self.bootstrap(self.slots_to_coefs(self.join_parts(halves)))
-        logits = self.head(self.logits_axis(self.square(v, self.conj(v))))
+        power_pair = self.join_parts(self.square(v, self.conj(v)))
+        logits = self.split(self.head(self.logits_axis(power_pair)))
         return self.gather(self.repeat(self.merge_batch(logits)))
 
 
