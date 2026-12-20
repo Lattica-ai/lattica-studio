@@ -184,6 +184,11 @@ def _head(model, pairs=False):
     roots = torch.tensor([(pow(5, t, 4 * SLICE) - 1) // 4 for t in range(SLICE)])
     order = (torch.arange(CONVS[-1][0])[:, None] * SLICE + roots[None, :]).reshape(-1)
     matrix = weight[:, order] / (SLICE * SHRINK ** 2)
+    if pairs:
+        # The two real power spectra enter as x + i*y. Apply the same bias to both
+        # halves and compensate for the factor of two in HomSplitRealImag.
+        matrix = matrix / 2
+        bias = bias * (0.5 + 0.5j)
     # Single has no further products. Keeping the last prime avoids a rescale and still
     # leaves one word per coefficient. Keep the batch path's scale for its gather.
     head = HomLinear(dims=tuple(matrix.shape), mul_scale=HEAD_SCALE, with_modswitch=pairs).set_data(matrix, bias)
