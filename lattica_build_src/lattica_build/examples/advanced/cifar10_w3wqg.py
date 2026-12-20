@@ -61,8 +61,8 @@ SLICE = 64
 # The pixels of layer 1's map that layer 2's conv, which reads it in slices of SLICE values, would move onto the guard
 GUARD_PIXELS = NjLayout(CONVS[1][0], LAYOUTS[1].phases, dense=True, slice_size=SLICE).guard_pixels(3, CONVS[2][1])
 # Layer 3's conv is scaled down by SHRINK, so that v * conj(v) at the bootstrap output's scale leaves the head's sums
-# room in the modulus; the head's weights take SHRINK**2 back. HEAD_SCALE is the head plaintext's scale: the logits
-# leave the head at 2**18 times the scale of v * conj(v) over the dropped prime, below 2**30 for logits up to 2**8.
+# room in the modulus. The head's weights take SHRINK**2 back. Single keeps the product scale
+# HEAD_SCALE times that of v * conj(v).
 SHRINK = 2.0 ** -8
 HEAD_SCALE = 2 ** 18
 
@@ -184,10 +184,11 @@ def _head(model):
     roots = torch.tensor([(pow(5, t, 4 * SLICE) - 1) // 4 for t in range(SLICE)])
     order = (torch.arange(CONVS[-1][0])[:, None] * SLICE + roots[None, :]).reshape(-1)
     matrix = weight[:, order] / (SLICE * SHRINK ** 2)
-    head = HomLinear(dims=tuple(matrix.shape), mul_scale=HEAD_SCALE).set_data(matrix, bias)
-    # The head reduces 16,384 slots to 16. A budget of 35 rotation keys lets it do so in a few wide rotation stages,
-    # which is faster than many narrow ones and takes only a few more evaluation keys.
-    head.h_weight.max_rotation_keys = 35
+    # Single has no further products. Keeping the last prime avoids a rescale and still
+    # leaves one word per coefficient.
+    head = HomLinear(dims=tuple(matrix.shape), mul_scale=HEAD_SCALE, with_modswitch=False).set_data(matrix, bias)
+    # The 15 direct rotations and three block sums use 44 keys in total.
+    head.h_weight.max_rotation_keys = 44
     return head
 
 

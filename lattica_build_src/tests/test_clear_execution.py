@@ -630,6 +630,9 @@ def test_cifar10_w3wqg_gives_its_torch_models_logits():
 
     example = cifar10_w3wqg.Pipeline()
     pipeline = example.build_pipeline()
+    head = example.build_graph().head.h_weight
+    assert not head.with_modswitch
+    assert head.max_rotation_keys == 44
     image, _ = example.load_cifar_sample(0)
     logits = pipeline.forward_clear(example.pack_image(image), hom_params=example.build_params())
     with torch.no_grad():
