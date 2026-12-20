@@ -228,7 +228,7 @@ class _Graph(HomOp):
         # two levels after the tail: the square and the head
         self.bootstrap = HomFusedBootstrap(
             [{"kind": "conv", "stride": CONVS[3][1], "s1_basis": True}], s1_levels, relus.s_max, relus.log_delta,
-            LAYOUTS[2].phases, message_scale, dense=True, levels_after=2).set_data(
+            LAYOUTS[2].phases, message_scale, dense=True, levels_after=2, short_cosine=True).set_data(
             coefs, weight * SHRINK, bias * SHRINK)
         self.conj = HomConj()
         self.square = HomMul()
