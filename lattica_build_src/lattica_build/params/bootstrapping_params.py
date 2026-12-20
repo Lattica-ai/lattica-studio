@@ -68,6 +68,13 @@ BOOT_PARAMS_PER_N_SLOTS = {
 # per rotation of the SubSum trace in a sparse bootstrap.
 LCR_MAX_TERMS = 192
 
+# The most bits of log QP any key may have for 128-bit security under a secret key of hamming weight 1024, by ring
+# dimension. The cheapest attack is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries the N
+# rotations x^i s of the secret (ePrint 2026/279, 2026/366): in the MATZOV cost model it crosses 128 bits at about 419
+# for 2**14, 838 for 2**15 and 1686 for 2**16, and each bound is below its crossing.
+MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 836, 2 ** 16: 1683}
+SPECIAL_PRIME_BITS = 61
+
 
 @dataclass(frozen=True)
 class BootPrecision:
@@ -148,7 +155,7 @@ class BootstrappingParams:
 
     @classmethod
     def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int,
-                        special_bits: int = 0, low_precision: bool = False, fused_levels: int = 0,
+                        hybrid: bool, low_precision: bool = False, fused_levels: int = 0,
                         pipeline_primes: int = 0, stc_primes: int | None = None,
                         complex_slots: bool = False) -> "BootstrappingParams":
         """The chain for bootstraps of these slot counts (each needs an entry in the profile's per_n_slots): as
@@ -170,8 +177,7 @@ class BootstrappingParams:
         When every bootstrap can run its first CtS DFT level level-conserving, which consumes no prime, the chain gets
         one CtS prime fewer and lcr_first_cts is set. The pipeline has one chain, so one bootstrap that cannot is
         enough to keep the prime. The conditions are:
-        - the special primes have more than the profile's lcr_min_special_bits bits in all (special_bits, which is
-          0 under BV);
+        - the decomposition is hybrid (hybrid): the level's keys need special primes, which only such a chain has;
         - the chain has at least two DFT levels, so that one CtS prime remains;
         - every slot count's split has all of the chain's DFT levels: a bootstrap with fewer uses only part of a chain
           row, and the level-conserving level's keys are generated on whole rows;
@@ -191,7 +197,7 @@ class BootstrappingParams:
             stc_primes = max(1, fused_levels - pipeline_primes - hosted)
         params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, low_precision=low_precision,
                      slim_join=slim_join, stc_primes=stc_primes)
-        if special_bits <= params.lcr_min_special_bits or dft_levels == 1:
+        if not hybrid or dft_levels == 1:
             return params
         for n_slots in slot_counts:
             split = params.dft_split(n_slots)
