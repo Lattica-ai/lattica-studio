@@ -630,6 +630,9 @@ def test_cifar10_w3wqg_gives_its_torch_models_logits():
 
     example = cifar10_w3wqg.Pipeline()
     pipeline = example.build_pipeline()
+    head = example.build_graph().head.h_weight
+    assert not head.with_modswitch
+    assert head.max_rotation_keys == 44
     image, _ = example.load_cifar_sample(0)
     logits = pipeline.forward_clear(example.pack_image(image), hom_params=example.build_params())
     with torch.no_grad():
@@ -648,6 +651,9 @@ def test_cifar10_w3wqg_batch_logits_are_each_images_alone():
 
     images = [resnet20.Pipeline.load_cifar_sample(i)[0] for i in range(4)]
     batch, single = Batch(), cifar10_w3wqg.Pipeline()
+    head = cifar10_w3wqg._head(single._load_model(), pairs=True).h_weight
+    assert head.with_modswitch
+    assert head.max_rotation_keys == 44
     out = batch.build_pipeline().forward_clear(torch.stack([batch.pack_image(x) for x in images]),
                                                hom_params=batch.build_params())
     pipeline, params = single.build_pipeline(), single.build_params()
