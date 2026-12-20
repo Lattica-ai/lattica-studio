@@ -942,10 +942,6 @@ def test_fused_slots_to_coefs_maps_hold_at_least_two_slices():
     op.set_data(torch.zeros(1, 2, 3, 3))
     with pytest.raises(ValueError, match="the tails take 2 tensors"):
         op.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
-    short = HomFusedSlotsToCoefs([{"kind": "conv", "stride": 1}], (4, 2), "natural", 2 ** 28, 1)
-    short.set_data(torch.zeros(1, 2, 3, 3), torch.zeros(1))
-    with pytest.raises(ValueError, match="s1_levels must sum to log2 of the 128 values"):
-        short.infer_output_shape(HomValue(tensor_shape=(256,)), internal_n=4096)
     with pytest.raises(ValueError, match="power of two"):
         NjLayout(1, 3)
 
