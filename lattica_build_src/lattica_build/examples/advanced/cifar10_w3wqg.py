@@ -187,9 +187,8 @@ def _head(model, pairs=False):
     # Single has no further products. Keeping the last prime avoids a rescale and still
     # leaves one word per coefficient. Keep the batch path's scale for its gather.
     head = HomLinear(dims=tuple(matrix.shape), mul_scale=HEAD_SCALE, with_modswitch=pairs).set_data(matrix, bias)
-    # A single image's head may use 44 rotation keys: one for each of its 15 diagonals, which the bootstrap
-    # already needs, and 29 for summing its slots in three stages. The batched head keeps 35.
-    head.h_weight.max_rotation_keys = 35 if pairs else 44
+    # The matrix is shared across images. Its 15 direct rotations and the three block sums use 44 keys in total.
+    head.h_weight.max_rotation_keys = 44
     return head
 
 
