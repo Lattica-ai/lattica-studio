@@ -11,6 +11,7 @@ This folder contains operations that act on ciphertext slot structure and slot-w
 | `HomCombineRealImag` | Packs the two halves of an axis into one, as the real and imaginary parts: `[x, y] -> x + i * y`. The axis is the first with more than one entry, and must not be the slot axis. Of `m` entries it keeps `ceil(m/2)`, or goes when that is 1; with an odd `m` the last one of the first half stays real. Linear ops with real constants (a convolution, a rotation sum) then run on both halves for the price of one. |
 | `HomSplitRealImag` | Takes a complex value apart: `z -> [2 * Re(z), 2 * Im(z)]` on a new first axis. |
 | `HomExpand` | Assumes an input pattern of length `k` repeated `internal_n // k` times. Produces one ciphertext output per value of the pattern (padding excluded), each carrying the same value across all slots. |
+| `HomPeriodicExtend` | Lengthens the slot axis to `length` values by repeating its period, and makes `length` its `n_slots`. In a client section, repeats axis `dim` of the clear values. |
 | `HomRotateSum` | Applies configured rotations and either sums rotated views or returns stacked rotated outputs, depending on operator configuration.                            |
 | `HomRotateSumElementwise` | Rotates each ciphertext on `elements_axis` by its corresponding offset along the traced slot axis and sums the elements axis. No implicit identity is added. |
 | `HomRunningSum` | Performs staged cumulative aggregation over consecutive `k` elements, simultaneously across all `n_slots // k` groups (columns) of each period of the slot layout. |
@@ -39,8 +40,8 @@ traces it with `hom_params`) gives each slot operator its input's traced value
 run outside a traced pipeline (called on its own on tensors) raises
 `RuntimeError`: without a trace, its slot axis and ring size are unknown.
 
-The slot operators `HomSumSlots`, `HomExpand`, `HomRunningSum`, take a
-zero-padded slot axis. `HomRotateSum` and `HomRotateSumElementwise` are the
+The slot operators `HomSumSlots`, `HomExpand`, `HomPeriodicExtend`, `HomRunningSum`,
+take a zero-padded slot axis. `HomRotateSum` and `HomRotateSumElementwise` are the
 exceptions: they don't allow padding, their slot axis holds `n_slots` values,
 or whole rings when `n_slots` is `internal_n`.
 
@@ -54,6 +55,12 @@ Per operator:
   and output `i` reads slot `i` only, so the outputs of the padding are dropped
   and the values axis has `L` entries. An `expand_axis` outside
   `[-(rank + 1), rank]` raises `ValueError`.
+- `HomPeriodicExtend` repeats the input's period, its zero padding included, up
+  to `length` values: a power of two from `n_slots`, by default the whole ring. The
+  output's `n_slots` is `length`, so the ops after it take all its values. The
+  ciphertext already repeats the period, so it costs no key switch and no level.
+  In a client section, the client repeats axis `dim` of the clear values instead,
+  and the ring does not bound `length`.
 - `HomRunningSum` along `cumsum_axis`, when it is not the slot axis, is a
   cumulative sum. Along the slot axis, each period of `n_slots` slots is `k`
   rows of `n_slots / k` columns (`k` defaults to `n_slots`), and the sum runs

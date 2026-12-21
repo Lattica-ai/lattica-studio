@@ -34,6 +34,7 @@ from lattica_build.operators.shape.h_squeeze import HomSqueeze
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
 from lattica_build.operators.slots.h_conj import HomConj
 from lattica_build.operators.slots.h_expand import HomExpand
+from lattica_build.operators.slots.h_periodic_extend import HomPeriodicExtend
 from lattica_build.operators.slots.h_real_imag import HomCombineRealImag, HomSplitRealImag
 from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
@@ -128,6 +129,36 @@ def test_expand_clear_takes_a_padded_slot_axis(axis):
     result, internal_n = _slot_op_clear(HomExpand(expand_axis=axis), x, 4)
     expected = x[:, None].expand(3, internal_n)
     torch.testing.assert_close(result, expected.T if axis == 1 else expected)
+
+
+def test_periodic_extend_makes_the_length_the_n_slots():
+    """A sum after it takes the 8 repeated values, the zero padding of the period of 4 included, not one period."""
+    result, _ = _slot_op_clear(SequentialHomOp(HomPeriodicExtend(8), HomSumSlots()), torch.tensor([2., 3., 5.]), 4)
+    torch.testing.assert_close(result, torch.tensor([20.]))
+
+
+def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
+    """Without a length the client fills the small ring's 2^5 slots and hom its own n/2. client_post repeats rows, up
+    to more than the ring's slots."""
+    x = torch.arange(8.).reshape(2, 4)
+    pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
+                                   hom=SequentialHomOp(HomRingSwitch(log_n_subring=6), HomPeriodicExtend()),
+                                   client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(2, 4))
+    for n in (2**7, 2**8):
+        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=64, num_special_primes=6)
+        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
+
+
+@pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (True, 0, 0), (True, 0, 6), (False, 0, 8),
+                                                    (False, None, 2), (False, None, 12), (False, None, 256)])
+def test_periodic_extend_rejects(in_client, dim, length):
+    """A client section without dim or with a length that is 0 or no multiple of 4, and hom with a dim or with a length
+    that is under n_slots, no power of two, or over the 128 slots."""
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, num_special_primes=1, n_slots=4)
+    op = HomPeriodicExtend(length, dim)
+    sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
+    with pytest.raises(ValueError, match='PeriodicExtend'):
+        HomomorphicPipeline(**sections, input_shape=(4,)).serialize(params)
 
 
 def test_serialized_clear_execution_expands_to_ring_size():

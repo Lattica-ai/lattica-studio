@@ -11,6 +11,7 @@ import torch
 
 from lattica_build.base_classes.hom_value import HomValue, to_neg_axis
 from lattica_build.operators.ml.h_conv import HomConvBase
+from lattica_build.operators.slots.ring_utils import repeat_axis
 from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
@@ -185,7 +186,7 @@ class HomMuxConv(HomConvBase):
         pack into the output's slots."""
         input_layout, output_layout = self._layouts()
         if input.shape[-1] < input_layout.n_slots:
-            input = input.repeat(*([1] * (input.dim() - 1)), input_layout.n_slots // input.shape[-1])
+            input = repeat_axis(input, input_layout.n_slots, -1)
         batch = input.shape[:-1]
         x = input_layout.unpack(input.reshape(-1, input.shape[-1]))
         y = self._clear_conv2d(x, stride=self.stride, padding=self.padding)
