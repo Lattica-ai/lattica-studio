@@ -12,7 +12,7 @@ layer 1's conv (in the slot domain, zero padding) and activation, then one Slots
 which runs S1 in one level. Layer 2's activation runs after the bootstrap's EvalMod, and layer 3's conv in the
 bootstrap's SlotsToCoefs, which runs only S1: that leaves Z_c at S1's points in the slots, slot 64 c + t holding
 Z_c(z_t) with z_t = exp(2 pi i 5**t / 256). The head is then v * conj(v), one product, and a HomLinear, and the
-bootstrap keeps two levels for them.
+bootstrap keeps two levels for them. Single decrypts the linear output at its product scale.
 
 All the maps are in the dense layout. Layers 2 and 3's 8 x 8 maps are in 64-value slices, one channel per slice.
 Layer 2's fills the real parts of the ring's slots, so the bootstrap keeps only the real parts. Their convs read past
@@ -62,7 +62,7 @@ SLICE = 64
 GUARD_PIXELS = NjLayout(CONVS[1][0], LAYOUTS[1].phases, dense=True, slice_size=SLICE).guard_pixels(3, CONVS[2][1])
 # Layer 3's conv is scaled down by SHRINK, so that v * conj(v) at the bootstrap output's scale leaves the head's sums
 # room in the modulus. The head's weights take SHRINK**2 back. Single keeps the product scale
-# HEAD_SCALE times that of v * conj(v).
+# HEAD_SCALE times that of v * conj(v). The batched graph rescales before gathering the logits.
 SHRINK = 2.0 ** -8
 HEAD_SCALE = 2 ** 18
 
@@ -174,7 +174,7 @@ def _activation_op(relus, i):
         values.reshape(*layout.slots_shape, coefs.shape[1])), delta
 
 
-def _head(model):
+def _head(model, pairs=False):
     """The head on v * conj(v), v = SHRINK times Z_c at S1's points: slot 64 c + t holds |Z_c(z_t)|**2 SHRINK**2, and
     z_t is the head's root a = (5**t mod 256 - 1) / 4, exp(2 pi i (4 a + 1) / 256)."""
     norm, fc = model.head.norm, model.head.fc
@@ -184,16 +184,22 @@ def _head(model):
     roots = torch.tensor([(pow(5, t, 4 * SLICE) - 1) // 4 for t in range(SLICE)])
     order = (torch.arange(CONVS[-1][0])[:, None] * SLICE + roots[None, :]).reshape(-1)
     matrix = weight[:, order] / (SLICE * SHRINK ** 2)
+    if pairs:
+        # The two real power spectra enter as x + i*y. Apply the same bias to both
+        # halves and compensate for the factor of two in HomSplitRealImag.
+        matrix = matrix / 2
+        bias = bias * (0.5 + 0.5j)
     # Single has no further products. Keeping the last prime avoids a rescale and still
-    # leaves one word per coefficient.
-    head = HomLinear(dims=tuple(matrix.shape), mul_scale=HEAD_SCALE, with_modswitch=False).set_data(matrix, bias)
-    # The 15 direct rotations and three block sums use 44 keys in total.
+    # leaves one word per coefficient. Keep the batch path's scale for its gather.
+    head = HomLinear(dims=tuple(matrix.shape), mul_scale=HEAD_SCALE, with_modswitch=pairs).set_data(matrix, bias)
+    # The matrix is shared across images. Its 15 direct rotations and the three block sums use 44 keys in total.
     head.h_weight.max_rotation_keys = 44
     return head
 
 
 class _Graph(HomOp):
-    def __init__(self, model, s1_levels):
+    def __init__(self, model, s1_levels, pairs=False):
+        """pairs: the bootstrap takes two images' maps, x + i y."""
         super().__init__()
         relus = model.relus
         # a bootstrap's input scale, q0 / 2**log_delta, where every conv before a bootstrap puts its output
@@ -228,11 +234,11 @@ class _Graph(HomOp):
         # two levels after the tail: the square and the head
         self.bootstrap = HomFusedBootstrap(
             [{"kind": "conv", "stride": CONVS[3][1], "s1_basis": True}], s1_levels, relus.s_max, relus.log_delta,
-            LAYOUTS[2].phases, message_scale, dense=True, levels_after=2, short_cosine=True).set_data(
+            LAYOUTS[2].phases, message_scale, dense=True, levels_after=2, pairs=pairs, short_cosine=True).set_data(
             coefs, weight * SHRINK, bias * SHRINK)
         self.conj = HomConj()
         self.square = HomMul()
-        self.head = _head(model)
+        self.head = _head(model, pairs=pairs)
 
     def forward(self, x: HomValue) -> HomValue:
         v = self.bootstrap(self.slots_to_coefs(self.act1(self.conv1(self.stem_act(self.stem_conv(x))))))

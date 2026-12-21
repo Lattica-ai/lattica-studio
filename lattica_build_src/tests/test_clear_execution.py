@@ -643,6 +643,26 @@ def test_cifar10_w3wqg_gives_its_torch_models_logits():
     assert torch.all(logits.imag == 0)
 
 
+@pytest.mark.parametrize("batch_size", [2, 4, 6])
+def test_cifar10_w3wqg_batch_logits_are_each_images_alone(batch_size):
+    """The paired classifier returns each image's Single logits in the original order."""
+    from lattica_build.examples.advanced import cifar10_w3wqg, cifar10_w3wqg_batch, resnet20
+
+    class Batch(cifar10_w3wqg_batch.Pipeline):
+        BATCH = batch_size
+
+    images = [resnet20.Pipeline.load_cifar_sample(i)[0] for i in range(batch_size)]
+    batch, single = Batch(), cifar10_w3wqg.Pipeline()
+    head = cifar10_w3wqg._head(single._load_model(), pairs=True).h_weight
+    assert head.with_modswitch
+    assert head.max_rotation_keys == 44
+    out = batch.build_pipeline().forward_clear(torch.stack([batch.pack_image(x) for x in images]),
+                                               hom_params=batch.build_params())
+    pipeline, params = single.build_pipeline(), single.build_params()
+    alone = torch.stack([pipeline.forward_clear(single.pack_image(x), hom_params=params) for x in images])
+    torch.testing.assert_close(Batch.logits(out), alone.real)
+
+
 @pytest.mark.parametrize("batch", [(), (2,), (4, 2)])
 def test_mux_conv_output_shape_keeps_a_batch(batch):
     """Axes before the slots are a batch of maps, one ciphertext each: they pass through."""

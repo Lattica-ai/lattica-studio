@@ -24,6 +24,9 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
     run on the activation's output (in S1 order) and give the tails' maps coefficient-encoded. Without tails the op
     returns the activation's values instead, all the map's in S1 order as one value, which must fit the ring's slots.
     In the clear they are zero off the image positions; the ciphertext holds other values there.
+    With pairs, the input holds two dense maps, x + i y, as a HomFusedSlotsToCoefs with guard_free outputs them: the
+    real parts are x's values and the imaginary parts y's. CoefsToSlots returns the two parts, the activation and the
+    tails run on each map alone, and the output holds x's and then y's on a new first axis.
 
     Input: a coefficient-encoded map in NjLayout at `phases` phases, as HomFusedSlotsToCoefs outputs it: (n_slots,)
     for a padded map's 2 n_slots values or a dense map's n_slots. data: the activation [channels, degree + 1], one
@@ -48,17 +51,22 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
             its output holds that many primes more than q0.
         short_cosine: Use a degree-12 cosine and four double angles for the low-precision profile.
             This changes the approximation error, with the same eight levels. The default keeps the profile's fit.
+        pairs: The input holds two dense maps, x + i y, that fill the ring's slots, as above.
     """
 
     OP_TYPE = HomOpType.FusedBootstrap
 
     def __init__(self, tails: list[dict], s1_levels, activation_bound: float, log_delta: int, phases: int,
                  target_output_scale: int | None = None, pad: int = 1, dense: bool = False,
-                 padded_tails: bool = False, levels_after: int = 0, short_cosine: bool = False) -> None:
+                 padded_tails: bool = False, levels_after: int = 0, pairs: bool = False,
+                 short_cosine: bool = False) -> None:
         # EvalMod leaves the values in S1 order
         super().__init__(tails, s1_levels, "s1", target_output_scale, phases, pad, dense, padded_tails)
         if bool(tails) != (target_output_scale is not None):
             raise ValueError("HomFusedBootstrap takes a target_output_scale with tails and none without")
+        if pairs and not dense:
+            raise ValueError("pairs takes two maps in the dense layout")
+        self.pairs = pairs
         # Omit the optional field from existing serialized graphs.
         self.short_cosine = True if short_cosine else None
         self.activation_bound = activation_bound
@@ -84,11 +92,17 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
         if activation.shape[0] > layout.channels:
             raise ValueError(f"the activation has {activation.shape[0]} channels; the map holds {layout.channels} at "
                              f"{layout.phases} phases")
+        if self.pairs and size != internal_n:
+            raise ValueError(f"pairs takes maps that fill the ring's {internal_n} slots; these have {size} values")
         if self.tails:
-            return self._tails_output(input, layout, tails_data, internal_n)
-        if size > internal_n:
+            output = self._tails_output(input, layout, tails_data, internal_n)
+        elif size > internal_n:
             raise ValueError(f"the activation's {size} values must fit the ring's {internal_n} slots")
-        return input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
+        else:
+            output = input.make_copy(tensor_shape=(size,), n_axis=0, n_slots=size)
+        if not self.pairs:
+            return output
+        return output.make_copy(tensor_shape=(2, *output.tensor_shape), n_axis=len(output.tensor_shape))
 
     def levels_after_eval_mod(self) -> int:
         """The levels after EvalMod up to the next bootstrap: the activation's, with tails one per S1 level and one for
@@ -123,14 +137,19 @@ class HomFusedBootstrap(HomFusedSlotsToCoefs):
 
     def forward_clear(self, input):
         activation, *tails_data = self._data()
-        values = input.real if self.dense else torch.cat((input.real, input.imag))
-        layout = NjLayout.of_size(values.shape[-1], self.phases, self.pad, self.dense)
+        if self.pairs:
+            maps = (input.real, input.imag)
+        else:
+            maps = (input.real if self.dense else torch.cat((input.real, input.imag)),)
+        layout = NjLayout.of_size(maps[0].shape[-1], self.phases, self.pad, self.dense)
         # the map's channels beyond the activation's get the zero series
         activation = torch.nn.functional.pad(activation, (0, 0, 0, layout.channels - activation.shape[0]))
         d = 2.0 ** self.log_delta
-        s = d * torch.sin(2 * math.pi * values / d) / (2 * math.pi)
         polynomials = HomPolyEvalElementwise(dims=(layout.channels, 1, 1, activation.shape[1])).set_data(activation)
-        x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
-        if not self.tails:
-            return bit_reverse_slices(layout.pack(x), layout.slice_size)
-        return self._apply_tails(x, layout, tails_data)
+        outputs = []
+        for values in maps:
+            s = d * torch.sin(2 * math.pi * values / d) / (2 * math.pi)
+            x = polynomials.forward_clear(layout.unpack(s) / self.activation_bound)
+            outputs.append(self._apply_tails(x, layout, tails_data) if self.tails
+                           else bit_reverse_slices(layout.pack(x), layout.slice_size))
+        return torch.stack(outputs) if self.pairs else outputs[0]
