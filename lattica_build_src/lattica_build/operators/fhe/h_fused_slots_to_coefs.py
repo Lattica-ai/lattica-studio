@@ -1,5 +1,6 @@
 """See `operators/fhe/README.md` for usage details."""
 
+import itertools
 import math
 
 import torch
@@ -7,11 +8,50 @@ import torch.nn.functional as functional
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.operators.ml.h_nj_conv import SLICE, SUB, NjLayout, bit_reverse_slices
+from lattica_build.operators.ml.h_nj_conv import SLICE, SUB, NjLayout, bit_reverse_slices, on_batch_axes
 from lattica_build.params.level_and_scale_tracing import infer_modswitch_by_num_levels
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
+def _s1_points(size: int) -> torch.Tensor:
+    """The points z_t at which S1 evaluates a slice of `size` values, one per slot t: z_t = zeta**(5**t), zeta the
+    4 size-th root of unity exp(2 pi i / (4 size)). Each is a root of Y**size = i, and S1 takes Y**c to z_t**c with no
+    other factor."""
+    exponents = torch.tensor([pow(5, t, 4 * size) for t in range(size)], dtype=torch.float64)
+    return torch.exp(2j * math.pi * exponents / (4 * size))
+
+
+def _s1_basis_values(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, stride: int, read: NjLayout,
+                     output: NjLayout) -> torch.Tensor:
+    """A conv's output map in S1's basis, [output.size] complex: slot o S + t holds output slice o's polynomial at
+    z_t, from the map x [C, H, W] that the conv reads in the dense layout `read` and writes in the dense `output`, both
+    in slices of S values (zero padding k // 2, the dense layout's reads past a row's ends). The product of a slice
+    with Y**-s in R[Y] / (Y**S - i) moves a term past the slice's end to its start times i and a term before its start
+    to its end times -i, into the guard, so these values hold the guard too. At the points the conv is one product per
+    input slice: a tap (dy, dx) that reads si slice rows down and sj slices right multiplies by z**-(si row + sj)."""
+    weight, bias = weight.to(x.device, torch.float64), bias.to(x.device, torch.float64)
+    co, ci, k, _ = weight.shape
+    size, px = read.slice_size, read.phases
+    py = SUB * SUB * px // size
+    qy, qx = py // stride, px // stride
+    points = _s1_points(size).to(x.device)
+    spectra = torch.zeros(co, qy, qx, ci, py, px, size, dtype=torch.complex128, device=x.device)
+    taps = range(-(k // 2), k // 2 + 1)
+    for c, d, dy, dx in itertools.product(range(qy), range(qx), taps, taps):
+        si, a = divmod(stride * c + dy, py)
+        sj, b = divmod(stride * d + dx, px)
+        spectra[:, c, d, :, a, b] += weight[:, :, dy + k // 2, dx + k // 2, None] * points ** -(si * read.row + sj)
+    powers = points[None, :] ** torch.arange(size, device=x.device)[:, None]
+    slices = read.pack(x[:ci].to(torch.float64)).reshape(-1, size)[:ci * py * px].to(torch.complex128) @ powers
+    values = torch.einsum("ost,st->ot", spectra.reshape(co * qy * qx, ci * py * px, size), slices)
+    # the bias is constant over an output slice's coefficients
+    values = values + torch.repeat_interleave(bias, qy * qx)[:, None] * powers.sum(0)
+    out = torch.zeros(output.size, dtype=torch.complex128, device=x.device)
+    out[:values.numel()] = values.reshape(-1)
+    return out
+
+
+@on_batch_axes
 class HomFusedSlotsToCoefs(HomOp):
     """A bootstrap's SlotsToCoefs (StC) with the next linear layers inside, on a map's values in slots: each linear
     layer, a tail, gets its own output, its map coefficient-encoded, as the next bootstrap takes it. A tail is
@@ -19,8 +59,9 @@ class HomFusedSlotsToCoefs(HomOp):
     reads a sub-image ceil((kernel // 2) / p) rows and columns beyond its edges, at most the layout's pad, whose zeros
     cover them, and on a dense map its reads past a row's ends land on other rows, as NjLayout states; the stride
     divides the phases, a dense map's along y) or
-    {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(SLICE) stages, acts inside each slice and
-    runs once for all the tails.
+    {"kind": "scale"} (channel c times scale[c]). S1, the StC's first log2(S) stages for the slices of S values the
+    tails read, acts inside each slice and runs once for all the tails. A conv tail with "s1_basis": True outputs its
+    map in S1's basis instead (_s1_basis_values): on a dense map that it reads and writes in slices of the same size.
 
     Input: the values of a map in NjLayout at p = `phases` phases, padded or dense, in input_order "natural" or "s1":
     a dense map's n_slots values in one ciphertext, (n_slots,); a padded map's 2 n_slots values in two ciphertexts
@@ -35,12 +76,18 @@ class HomFusedSlotsToCoefs(HomOp):
     hold what the convolution moved out of the slices, which a HomFusedBootstrap drops. n_out is the smallest power
     of two, for a padded map at least SLICE, whose map holds every tail's channels; a map's first channels are its
     tail's and the others are zero. One tail gives that value, several give them stacked on a new first axis. n_out
-    is at most the input map's values and the ring's slots.
+    is at most the input map's values and the ring's slots. A tail in S1's basis gives, in place of its
+    coefficient-encoded map, its map's slices evaluated at S1's points: slot o S + t holds output slice o's
+    polynomial at z_t (_s1_basis_values), complex.
+    With guard_free, the tails read a dense map with the pixels zeroed that their convolutions move past a slice's end
+    (NjLayout.guard_pixels, of every conv tail), so the outputs' imaginary parts are zero in the ciphertext too. The
+    input may then hold two maps, a + i b in the slots, and the output holds each tail's map of a plus i times its map
+    of b: the op is linear over the complex numbers, and neither map writes on the other's part.
     Levels: one per S1 level and one for the tails; the output is at target_output_scale.
 
     Args:
         tails: The tails, as above.
-        s1_levels: S1's stage counts per level, first applied first, summing to log2(SLICE).
+        s1_levels: S1's stage counts per level, first applied first, summing to log2(S).
         input_order: "natural" or "s1" (NjLayout).
         target_output_scale: The output's scale.
         phases: The input map's phases.
@@ -48,20 +95,22 @@ class HomFusedSlotsToCoefs(HomOp):
         dense: The input map is in the dense NjLayout.
         padded_tails: The tails read a dense input, which must be in S1 order and fill the ring's slots, in the padded
             layout, which S1's first level moves it to. False: they read the map in the input's layout.
+        guard_free: The tails read a dense map without the pixels that would land on the guard, as above.
     """
 
     OP_TYPE = HomOpType.FusedSlotsToCoefs
 
     def __init__(self, tails: list[dict], s1_levels, input_order: str, target_output_scale: int, phases: int,
-                 pad: int = 1, dense: bool = False, padded_tails: bool = False) -> None:
+                 pad: int = 1, dense: bool = False, padded_tails: bool = False, guard_free: bool = False) -> None:
         super().__init__()
         if input_order not in ("natural", "s1"):
             raise ValueError(f"input_order must be 'natural' or 's1'; got {input_order!r}")
         if padded_tails and not (dense and input_order == "s1"):
             raise ValueError("padded_tails takes a dense input in S1 order")
-        stages = SLICE.bit_length() - 1
-        if any(not isinstance(level, int) or level < 1 for level in s1_levels) or sum(s1_levels) != stages:
-            raise ValueError(f"s1_levels must be positive ints that sum to S1's {stages} stages; got {s1_levels!r}")
+        if guard_free and (not dense or padded_tails):
+            raise ValueError("guard_free is for tails that read a dense map in the dense layout")
+        if any(not isinstance(level, int) or level < 1 for level in s1_levels):
+            raise ValueError(f"s1_levels must be positive ints; got {s1_levels!r}")
         for tail in tails:
             if tail.get("kind") not in ("conv", "scale"):
                 raise ValueError(f"a tail's kind must be 'conv' or 'scale'; got {tail.get('kind')!r}")
@@ -76,6 +125,7 @@ class HomFusedSlotsToCoefs(HomOp):
         self.pad = pad
         self.dense = dense
         self.padded_tails = padded_tails
+        self.guard_free = guard_free
 
     def _tail_tensors(self, data) -> list[tuple[dict, tuple[torch.Tensor, ...]]]:
         """Each tail with its tensors: (weight, bias) for a conv, (scale,) for a scale."""
@@ -88,8 +138,14 @@ class HomFusedSlotsToCoefs(HomOp):
 
     def _tails_layout(self, layout: NjLayout) -> NjLayout:
         """The layout in which the tails read the input map of `layout`: the padded one of the same channels with
-        padded_tails, else the input's."""
-        return NjLayout(layout.channels, layout.phases, layout.pad) if self.padded_tails else layout
+        padded_tails, else the input's, a dense one in the slices of the tails' output maps (64 values when those are
+        at an odd phase count)."""
+        if self.padded_tails:
+            return NjLayout(layout.channels, layout.phases, layout.pad)
+        if not layout.dense:
+            return layout
+        output = NjLayout(1, layout.phases // self.tails[0].get("stride", 1), dense=True)
+        return NjLayout(layout.channels, layout.phases, layout.pad, True, output.slice_size)
 
     def _output_layouts(self, layout: NjLayout, data) -> list[NjLayout]:
         """Each tail's output layout, for the `layout` the tails read and the tails' tensors in order: at
@@ -104,8 +160,11 @@ class HomFusedSlotsToCoefs(HomOp):
             raise ValueError(f"padded_tails takes a map that fills the ring's {internal_n} slots; this one has "
                              f"{layout.size} values")
         read = self._tails_layout(layout)
+        if sum(self.s1_levels) != read.slice_size.bit_length() - 1:
+            raise ValueError(f"s1_levels must sum to log2 of the {read.slice_size} values in a slice the tails read; "
+                             f"got {self.s1_levels}")
         # the phases along y, the fewest along an axis
-        phases = read.phases // 2 if read.dense else read.phases
+        phases = SUB * SUB * read.phases // read.slice_size if read.dense else read.phases
         for tail, tensors in self._tail_tensors(data):
             channels = tensors[0].shape[1] if tail["kind"] == "conv" else tensors[0].shape[0]
             if channels > read.channels:
@@ -113,6 +172,8 @@ class HomFusedSlotsToCoefs(HomOp):
                                  f"{read.phases} phases")
             if tail["kind"] != "conv":
                 continue
+            if tail.get("s1_basis") and not read.dense:
+                raise ValueError("a tail in S1's basis reads a dense map")
             height, kernel = tensors[0].shape[-2:]
             if height != kernel or kernel % 2 == 0 or (
                     not read.dense and math.ceil((kernel // 2) / phases) > read.pad):
@@ -139,8 +200,18 @@ class HomFusedSlotsToCoefs(HomOp):
         output."""
         outputs = []
         read = self._tails_layout(layout)
-        py = x.shape[-1] // SUB // 2
+        # a dense map's read past a row's end lands py image rows down
+        py = SUB * SUB * read.phases // read.slice_size
+        if self.guard_free:
+            for tail, tensors in self._tail_tensors(data):
+                if tail["kind"] == "conv":
+                    x = x * ~read.guard_pixels(tensors[0].shape[-1], tail["stride"]).to(x.device)
         for (tail, tensors), output in zip(self._tail_tensors(data), self._output_layouts(read, data)):
+            if tail.get("s1_basis"):
+                if output.slice_size != read.slice_size:
+                    raise ValueError("a tail in S1's basis writes slices of the size it reads")
+                outputs.append(_s1_basis_values(x, *tensors, tail["stride"], read, output))
+                continue
             if tail["kind"] == "conv":
                 weight, bias = (tensor.to(x) for tensor in tensors)
                 pad = weight.shape[-1] // 2
@@ -160,6 +231,10 @@ class HomFusedSlotsToCoefs(HomOp):
             outputs.append(torch.complex(values, torch.zeros_like(values)) if read.dense
                            else torch.complex(*values.reshape(2, -1)))
         return outputs[0] if len(outputs) == 1 else torch.stack(outputs)
+
+    def own_axes(self):
+        # a padded map comes as its two parts
+        return 1 if self.dense else 2
 
     def infer_output_is_complex(self, input: HomValue) -> bool:
         return True
@@ -183,7 +258,12 @@ class HomFusedSlotsToCoefs(HomOp):
 
     def forward_clear(self, input):
         values = input.reshape(-1)
-        if self.input_order == "s1":
-            values = bit_reverse_slices(values)
         layout = NjLayout.of_size(values.shape[-1], self.phases, self.pad, self.dense)
+        if self.input_order == "s1":
+            values = bit_reverse_slices(values, layout.slice_size)
+        if self.guard_free and values.is_complex():
+            # two maps, a + i b: the tails' outputs for a plus i times their outputs for b
+            first, second = (self._apply_tails(layout.unpack(part), layout, self._data())
+                             for part in (values.real, values.imag))
+            return first + 1j * second
         return self._apply_tails(layout.unpack(values), layout, self._data())

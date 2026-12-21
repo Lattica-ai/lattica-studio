@@ -53,6 +53,9 @@ class HomParams:
     # Fresh input ciphertexts also hold the bootstrap's StC primes, as SLIM's do: more levels before the first
     # bootstrap, for layers that run without one.
     input_holds_stc_rows: bool = False
+    # Fresh input ciphertexts also hold this many of EvalMod's primes, the last ones it consumes, which the chain
+    # consumes right before the StC rows: more levels for layers before the first bootstrap.
+    input_eval_primes: int = 0
     # Bootstrapping: the StC section's primes. None: BootstrappingParams.for_slot_counts picks them.
     boot_stc_primes: int | None = None
 
@@ -153,6 +156,7 @@ class HomParams:
             "n_slots": self.n_slots,
             "low_precision_boot": self.low_precision_boot,
             "input_holds_stc_rows": self.input_holds_stc_rows,
+            "input_eval_primes": self.input_eval_primes,
             "consumption_order": self.consumption_order,
             # the chain BootstrappingParams.for_slot_counts chose, so from_dict rebuilds it
             "boot_stc_primes": self.boot_params.stc_primes if self.boot_params is not None else self.boot_stc_primes,

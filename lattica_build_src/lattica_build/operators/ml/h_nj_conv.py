@@ -1,5 +1,7 @@
 """See `operators/ml/README.md` for usage details."""
 
+import functools
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -9,21 +11,25 @@ from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.ml.h_conv import HomSlotConv
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
-SLICE = 128        # values per slice
+SLICE = 128        # values per slice, except in a dense map's 64-value slices (NjLayout.slice_size)
 SUB = 8            # pixels in a row of a slice's sub-image
-# BITREV[k]: k with its log2(SLICE) bits reversed
-BITREV = torch.tensor([int(f"{k:0{SLICE.bit_length() - 1}b}"[::-1], 2) for k in range(SLICE)])
 
 
-def bit_reverse_slices(values: torch.Tensor) -> torch.Tensor:
-    """Values [..., n] with the positions inside every SLICE-value slice bit-reversed: natural order to S1 order and
-    back (the permutation is its own inverse)."""
-    return values.reshape(*values.shape[:-1], -1, SLICE)[..., BITREV].reshape(values.shape)
+@functools.cache
+def bitrev(size: int) -> torch.Tensor:
+    """bitrev(size)[k]: k with its log2(size) bits reversed."""
+    return torch.tensor([int(f"{k:0{size.bit_length() - 1}b}"[::-1], 2) for k in range(size)])
+
+
+def bit_reverse_slices(values: torch.Tensor, size: int = SLICE) -> torch.Tensor:
+    """Values [..., n] with the positions inside every slice of `size` values bit-reversed: natural order to S1 order
+    and back (the permutation is its own inverse)."""
+    return values.reshape(*values.shape[:-1], -1, size)[..., bitrev(size)].reshape(values.shape)
 
 
 @dataclass(frozen=True)
 class NjLayout:
-    """A (C, 8 p, 8 p) map as slices of SLICE values, p = phases, padded or dense.
+    """A (C, 8 p, 8 p) map as slices of slice_size values, p = phases, padded or dense.
 
     Padded: C p**2 slices. Slice (c p + a) p + b holds the sub-image X[c, p i + a, p j + b] (i, j < 8) at coefficient
     i * row + j, row = 8 + pad, and zeros at the other coefficients: pad zeros after each row of 8, then a zero tail
@@ -38,19 +44,27 @@ class NjLayout:
     columns before a row's start on column 8 p - k of the row p / 2 rows up; a read above or below the image is
     zero.
 
-    The values are in natural order: coefficient k of slice s at position s * SLICE + k. A bootstrap holds them in S1
-    order, bit_reverse_slices of the natural order."""
+    Dense at an odd p: slices of 64 values, p phases along each axis, C p**2 slices. Slice (c p + a) p + b holds the
+    8 x 8 sub-image X[c, p i + a, p j + b] at coefficient 8 i + j; a convolution's reads past a row's ends land as
+    above, on the row p rows down or up. slice_size can also be set to 64 for a dense map at an even p, which then has
+    this form too.
+
+    The values are in natural order: coefficient k of slice s at position s * slice_size + k. A bootstrap holds them
+    in S1 order, bit_reverse_slices of the natural order."""
 
     channels: int
     phases: int
     pad: int = 1
     dense: bool = False
+    slice_size: int | None = None   # None: 64 for a dense map at an odd phase count, else SLICE
 
     def __post_init__(self):
         # A map's C p**2 slices fill whole ciphertexts, whose slot counts are powers of two.
         if self.phases < 1 or self.phases & (self.phases - 1):
             raise ValueError(f"NjLayout takes a power of two as its phases, a map side of {SUB} times one; got "
                              f"{self.phases} phases")
+        if self.slice_size is None:
+            object.__setattr__(self, "slice_size", SUB * SUB if self.dense and self.phases % 2 else SLICE)
         # a padded sub-image with its zeros is SUB + pad rows of SUB + pad coefficients
         if (SUB + self.pad) ** 2 > SLICE:
             raise ValueError(f"a slice of {SLICE} values holds a sub-image with at most "
@@ -89,7 +103,7 @@ class NjLayout:
 
     @property
     def size(self) -> int:
-        return self.channels * self.phases ** 2 * SLICE // (2 if self.dense else 1)
+        return self.channels * self.phases ** 2 * (SUB * SUB if self.dense else SLICE)
 
     @property
     def slots_shape(self) -> tuple[int, ...]:
@@ -113,8 +127,8 @@ class NjLayout:
     def slot(self, channel, row, column):
         """The position of each (channel, row, column); takes ints or index arrays, numpy or torch."""
         p = self.phases
-        py = p // 2 if self.dense else p
-        return ((channel * py + row % py) * p + column % p) * SLICE + (row // py) * self.row + column // p
+        py = SUB * SUB * p // self.slice_size if self.dense else p
+        return ((channel * py + row % py) * p + column % p) * self.slice_size + (row // py) * self.row + column // p
 
     def slot_map(self) -> torch.Tensor:
         """[C, 8 p, 8 p] position of each map entry."""
@@ -140,7 +154,62 @@ class NjLayout:
         """Values [..., size] -> maps [..., C, 8 p, 8 p]."""
         return values[..., self.slot_map()]
 
+    def guard_pixels(self, kernel: int, stride: int) -> torch.Tensor:
+        """[8 p, 8 p] bool, for a dense map: the pixels that a kernel x kernel convolution of this stride, with
+        padding kernel // 2, moves past an end of their slice, onto the guard. With py the phases along y, the
+        convolution's tap (dy, dx) takes output slice (c, d) from input slice (a, b) moved by si rows and sj columns,
+        where stride c + dy = py si + a and stride d + dx = p sj + b: coefficient k of the input slice lands on
+        k - (row si + sj), which is past an end of the slice when it is not one of its coefficients."""
+        p = self.phases
+        py = SUB * SUB * p // self.slice_size
+        leaves = torch.zeros(py, p, self.slice_size, dtype=torch.bool)
+        coefficients = torch.arange(self.slice_size)
+        taps = range(-(kernel // 2), kernel // 2 + 1)
+        for c, d, dy, dx in itertools.product(range(py // stride), range(p // stride), taps, taps):
+            si, a = divmod(stride * c + dy, py)
+            sj, b = divmod(stride * d + dx, p)
+            landing = coefficients - (si * self.row + sj)
+            leaves[a, b] |= (landing < 0) | (landing >= self.slice_size)
+        row, column = torch.meshgrid(torch.arange(self.height), torch.arange(self.width), indexing="ij")
+        return leaves[row % py, column % p, (row // py) * SUB + column // p]
 
+
+def on_batch_axes(cls):
+    """Lets the NeuJeans op cls take batch axes. Its input is (*own leading axes, *batch axes, slots), with
+    own_axes() counting the op's own axes and the slot axis. Each batch entry gives cls's output alone, and the output
+    puts that output's own leading axes first, then the batch axes, then the slots."""
+    infer, clear = cls.infer_output_shape, cls.forward_clear
+
+    def batch_axes(self, shape):
+        return shape[self.own_axes() - 1:-1]
+
+    def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
+        shape = tuple(input.tensor_shape)
+        batch = batch_axes(self, shape)
+        if not batch:
+            return infer(self, input, **kwargs)
+        own = (*shape[:self.own_axes() - 1], shape[-1])
+        out = infer(self, input.make_copy(tensor_shape=own, n_axis=len(own) - 1), **kwargs)
+        out_shape = (*out.tensor_shape[:-1], *batch, out.tensor_shape[-1])
+        return out.make_copy(tensor_shape=out_shape, n_axis=len(out_shape) - 1)
+
+    def forward_clear(self, input):
+        batch = batch_axes(self, tuple(input.shape))
+        if not batch:
+            return clear(self, input)
+        n_lead = self.own_axes() - 1
+        # (*batch, *own leading axes, slots), one entry per row of the first axis
+        entries = input.movedim(tuple(range(n_lead)), tuple(range(len(batch), len(batch) + n_lead)))
+        outs = torch.stack([clear(self, x) for x in entries.reshape(-1, *entries.shape[len(batch):])])
+        outs = outs.reshape(*batch, *outs.shape[1:])
+        n_out_lead = outs.dim() - len(batch) - 1
+        return outs.movedim(tuple(range(len(batch))), tuple(range(n_out_lead, n_out_lead + len(batch))))
+
+    cls.infer_output_shape, cls.forward_clear = infer_output_shape, forward_clear
+    return cls
+
+
+@on_batch_axes
 class HomNjConv(HomSlotConv):
     """A convolution between two maps in NjLayout, both padded or both dense, in the slot domain (HomSlotConv).
 
@@ -163,6 +232,9 @@ class HomNjConv(HomSlotConv):
         super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups)
         self.pad = pad
         self.dense = dense
+
+    def own_axes(self):
+        return 1
 
     def _layouts(self, n_slots: int) -> tuple[NjLayout, NjLayout]:
         """The layout of the input's channels, in a ciphertext of n_slots slots, and the output map's."""
