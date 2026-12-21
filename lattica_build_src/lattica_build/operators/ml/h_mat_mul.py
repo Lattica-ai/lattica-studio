@@ -30,6 +30,10 @@ class HomMatMul(HomOp):
         max_rotation_keys: Optional cap on the rotation keys the backend
             implementation may use. A tighter budget buys the keys back with
             more rotation stages.
+        square: Whether to square each output in the same op, as a
+            `HomSquare` after it would. Its scale and optional modswitch are
+            then those of the square, and `mul_axis` must not be the input's
+            `n_axis`.
     """
 
     OP_TYPE = HomOpType.MatMul
@@ -43,6 +47,7 @@ class HomMatMul(HomOp):
         rows_budget: Sequence[int] | None = None,
         pt_scale: int = None,
         max_rotation_keys: int | None = None,
+        square: bool = False,
     ) -> None:
         super().__init__()
         self.dims = dims
@@ -52,6 +57,7 @@ class HomMatMul(HomOp):
         self.rows_budget = rows_budget
         self.pt_scale = pt_scale
         self.max_rotation_keys = max_rotation_keys
+        self.square = square
 
     @staticmethod
     def _choose_matmul_new_n_axis(
@@ -150,16 +156,27 @@ class HomMatMul(HomOp):
         hom_params=None,
         **kwargs,
     ) -> HomValue:
-        """Infer optional modswitch and scale-up policy for matmul."""
-        return infer_optional_modswitch(
+        """Infer optional modswitch and scale-up policy for matmul. With
+        `square`, the sums keep their level, and the square multiplies their
+        scale by itself before its optional modswitch, as `HomMul` does."""
+        sums = infer_optional_modswitch(
             hom_params,
             input,
-            with_modswitch=self.with_modswitch,
+            with_modswitch=self.with_modswitch and not self.square,
             rows_budget=self.rows_budget,
             op_scale_up=self.pt_scale,
+        )
+        if not self.square:
+            return sums
+        return infer_optional_modswitch(
+            hom_params,
+            sums,
+            with_modswitch=self.with_modswitch,
+            rows_budget=self.rows_budget,
+            op_scale_up=sums.pt_scale,
         )
 
     def forward_clear(self, input):
         data = self._require_clear_data()
-        product = input * data
-        return product.sum(dim=self.mul_axis)
+        sums = (input * data).sum(dim=self.mul_axis)
+        return sums * sums if self.square else sums
