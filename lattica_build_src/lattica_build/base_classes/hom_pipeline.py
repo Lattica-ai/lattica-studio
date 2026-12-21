@@ -25,7 +25,7 @@ from safetensors.torch import load as safetensors_load, save as safetensors_save
 
 from lattica_build.operators.composite.module_list import ModuleListHomOp
 from lattica_build.operators.composite.sequential import SequentialHomOp
-from lattica_build.params.bootstrapping_params import BootstrappingParams
+from lattica_build.params.bootstrapping_params import FULL_PRECISION, LOW_PRECISION, BootstrappingParams
 from lattica_build.params.params import HomParams, DecompositionType, resolve_n_slots
 
 
@@ -308,18 +308,21 @@ class HomomorphicPipeline:
             )
         return {'accuracy': float(accuracy)}
 
-    def _bootstrap_slot_counts(self, hom_params) -> set:
-        """The slot counts the pipeline bootstraps: the input n_slots of every Bootstrap op and of a RingSwitch (which
-        bootstraps the switched ciphertext at its own n_slots), from a trace of shapes only (it needs no modulus
+    def _bootstrap_slot_counts(self, hom_params) -> tuple[set, int]:
+        """The slot counts the pipeline bootstraps: the input n_slots of every Bootstrap and FusedBootstrap op and of a
+        RingSwitch (which bootstraps the switched ciphertext at its own n_slots). With them, the most levels a
+        FusedBootstrap runs after EvalMod, 0 without one. Both come from a trace of shapes only (it needs no modulus
         chain)."""
-        slot_counts = set()
+        slot_counts, fused_levels = set(), [0]
 
         def record(op, inputs):
-            if op.OP_TYPE in (HomOpType.Bootstrap, HomOpType.RingSwitch):
+            if op.OP_TYPE in (HomOpType.Bootstrap, HomOpType.FusedBootstrap, HomOpType.RingSwitch):
                 slot_counts.add(inputs[0].n_slots)
+            if op.OP_TYPE == HomOpType.FusedBootstrap:
+                fused_levels.append(op.levels_after_eval_mod())
 
         self._serialize_pipeline_sections({}, hom_params, shapes_only=True, on_leaf_op=record)
-        return slot_counts
+        return slot_counts, max(fused_levels)
 
     def _serialize_modulus_chain(self, hom_params: HomParams) -> dict:
         """Serialize modulus-chain metadata into JSON-friendly lists."""
@@ -341,8 +344,9 @@ class HomomorphicPipeline:
         first_op = leaves[0] if leaves else None
         ring_switch_input = first_op is not None and first_op.OP_TYPE == HomOpType.RingSwitch
         if ring_switch_input:
+            profile = LOW_PRECISION if hom_params.low_precision_boot else FULL_PRECISION
             hom_params.ring_switch_params = HomParams(
-                full_q_list_precision=((BootstrappingParams.get_q_base_precision(),),),
+                full_q_list_precision=((profile.eval_mod_scale,),),
                 n=2 ** first_op.log_n_subring,
                 pt_scale=hom_params.pt_scale,
                 decomposition_type=DecompositionType.BV,
@@ -354,14 +358,19 @@ class HomomorphicPipeline:
         if hom_params.n_slots_is_default:
             hom_params.n_slots = (hom_params.ring_switch_params or hom_params).internal_n
 
-        needs_boot = ring_switch_input or any(op.OP_TYPE == HomOpType.Bootstrap for op in leaves)
+        needs_boot = ring_switch_input or any(op.OP_TYPE in (HomOpType.Bootstrap, HomOpType.FusedBootstrap)
+                                              for op in leaves)
         hom_params.boot_params = None
         if needs_boot:
             # the chain serves exactly the slot counts the pipeline bootstraps, which ops on the way may have changed
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
+            slot_counts, fused_levels = self._bootstrap_slot_counts(hom_params)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
-                hom_params.slim_boot, self._bootstrap_slot_counts(hom_params), n=hom_params.n,
-                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()))
+                hom_params.slim_boot, slot_counts, n=hom_params.n,
+                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()),
+                low_precision=hom_params.low_precision_boot, fused_levels=fused_levels,
+                pipeline_primes=sum(len(row) for row in hom_params.full_q_list_precision),
+                stc_primes=hom_params.boot_stc_primes)
         hom_params.mod_chain = ModulusChain(hom_params)
 
         tensors = {}
