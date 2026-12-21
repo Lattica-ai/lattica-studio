@@ -184,13 +184,13 @@ class _Block(HomOp):
         # the block's maps: 32 x 32 in layer 1, then half the side per layer
         phases = LAYOUTS[1].phases >> (layer - 1)
         self.relu1 = HomFusedBootstrap([conv2], s1_levels, relus.s_max, relus.log_delta, phases, message_scale,
-                                       dense=dense).set_data(relus.blocks[name1], *data)
+                                       dense=dense, short_cosine=True).set_data(relus.blocks[name1], *data)
         tails, data = next_tails
         # layer 2's convolutions read layer 1's last map in the padded layout
         padded_tails = dense and any(tail.get("stride") == 2 for tail in tails)
         self.relu2 = HomFusedBootstrap(tails, s1_levels, relus.s_max, relus.log_delta, phases,
                                        message_scale if tails else None, dense=dense,
-                                       padded_tails=padded_tails).set_data(
+                                       padded_tails=padded_tails, short_cosine=True).set_data(
             relus.blocks[name2], *data)
 
     def forward(self, x: HomValue) -> HomValue:
