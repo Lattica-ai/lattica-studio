@@ -124,6 +124,8 @@ class HomMatMul(HomOp):
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         """Infer output shape after broadcast and `mul_axis` elimination."""
         after_mul = infer_broadcast_output_shape(input, dims=self.dims)
+        # The implementation kind, chosen when mul_axis is the input's n-axis: infer_output_level_and_scale reads it
+        self._impl_kind = None
 
         if input.n_axis is None:
             return infer_remove_axis_output_shape(after_mul, self.mul_axis)
@@ -134,14 +136,14 @@ class HomMatMul(HomOp):
             chosen_axis = n_axis
             n_slots = infer_constant_packing_n_slots(input, self.dims, internal_n)
         else:
-            chosen_axis, impl_kind = self._choose_matmul_new_n_axis(
+            chosen_axis, self._impl_kind = self._choose_matmul_new_n_axis(
                 input.tensor_shape, self.dims, mul_axis, self.new_n_axis)
             chosen_axis = to_pos_axis(chosen_axis, after_mul.tensor_shape)
             n_slots = input.n_slots
             if internal_n is not None:
                 output_size = after_mul.tensor_shape[chosen_axis]
                 n_slots = (min(internal_n, next_pow2(output_size))
-                           if impl_kind == 'diags' else internal_n)
+                           if self._impl_kind == 'diags' else internal_n)
         return after_mul.make_copy(
             tensor_shape=after_mul.tensor_shape[:mul_axis] + after_mul.tensor_shape[mul_axis + 1:],
             n_axis=chosen_axis - (1 if mul_axis < chosen_axis else 0),
@@ -162,6 +164,8 @@ class HomMatMul(HomOp):
             rows_budget=self.rows_budget,
             op_scale_up=self.pt_scale,
             target_output_scale=self.target_output_scale,
+            # The masks implementation encodes two plaintexts, each at the square root of the scale-up
+            constants_per_level=2 if self._impl_kind == 'masks' else 1,
         )
 
     def forward_clear(self, input):

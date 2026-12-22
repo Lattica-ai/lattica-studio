@@ -160,7 +160,8 @@ The build raises `ValueError` when:
   scale-up is `target_output_scale` × dropped primes ÷ input `pt_scale` with a mod switch, and `target_output_scale` ÷
   input `pt_scale` without one, so without a mod switch the target has to be well above the input's `pt_scale`.
   For `HomExpand` and `HomRunningSum` the scale of each mask of the last level is checked: the k-th root of that
-  scale-up, with k = `stages_per_level`.
+  scale-up, with k = `stages_per_level`; for a `HomMatMul` whose implementation kind is `'masks'`, the scale of each
+  of its two plaintexts: the square root of that scale-up.
 
 A target below the input's `pt_scale` also lowers the output's precision, whatever the constant's scale: the same
 noise weighs more at a smaller scale.

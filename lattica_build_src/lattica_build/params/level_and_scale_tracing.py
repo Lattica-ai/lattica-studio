@@ -288,16 +288,6 @@ def infer_adjust_levels_and_scale(shaped_output: HomValue, input_2: HomValue) ->
     return shaped_output.make_copy(active_rows=lower.active_rows, active_cols=lower.active_cols,
                                    pt_scale=lower.pt_scale)
 
-def infer_factor_scale_for_product(hom_params: 'HomParams', factor: HomValue, other: HomValue, target_output_scale: int) -> Decimal:
-    """Compute the pt_scale `factor` must have for its product with `other`, after the product's mod switch, to be
-    at target_output_scale: target_output_scale times the prime the mod switch drops, over the pt_scale of `other`.
-    The product is computed at the lower level of the two, and its mod switch has no rows_budget."""
-    lower = infer_adjust_levels_and_scale(factor, other)
-    drop_config = _get_config_for_row_or_col(
-        hom_params.mod_chain, lower.active_rows, lower.active_cols, rows_budget=None
-    )
-    return Decimal(target_output_scale) * drop_config[2] / Decimal(other.pt_scale)
-
 def init_levels_after_bootstrap(input, hom_params, target_output_scale=None):
     """Initialize the active rows and cols for a fresh ciphertext. Its pt_scale is the input's, or
     target_output_scale if it is a number."""

@@ -12,8 +12,6 @@ from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.comparison.h_compare import HomCompare
-from lattica_build.operators.comparison.h_max import HomMax
-from lattica_build.operators.comparison.h_min import HomMin
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
@@ -29,7 +27,6 @@ from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.polynomials.h_poly_indicator import HomHermiteIndicator, HomPolyIndicator
 from lattica_build.operators.polynomials.h_poly_threshold import HomPolyThreshold
-from lattica_build.operators.polynomials.h_relu import HomReLU
 from lattica_build.operators.polynomials.h_sign import HomSign
 from lattica_build.operators.slots.h_expand import HomExpand
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
@@ -264,13 +261,6 @@ OPS_WITH_TARGET_OUTPUT_SCALE = {
     'compare': (
         lambda target: _WithHalf(HomCompare(target_output_scale=target)), (32,),
         {'full_q_list_precision': ((60,),) * 24}),
-    'relu': (lambda target: HomReLU(target_output_scale=target), (32,), {'full_q_list_precision': ((60,),) * 24}),
-    'min': (
-        lambda target: _WithHalf(HomMin(target_output_scale=target)), (32,),
-        {'full_q_list_precision': ((60,),) * 24}),
-    'max': (
-        lambda target: _WithHalf(HomMax(target_output_scale=target)), (32,),
-        {'full_q_list_precision': ((60,),) * 24}),
     'expand': (lambda target: HomExpand(target_output_scale=target), (8,), {'n_slots': 8}),
     'running_sum': (lambda target: HomRunningSum(k=8, target_output_scale=target), (32,), {}),
     'ring_switch': (
@@ -292,30 +282,6 @@ def test_target_output_scale_is_the_traced_scale_at_the_same_level(name):
     assert (targeted["active_rows"], targeted["active_cols"]) == (default["active_rows"], default["active_cols"])
 
 
-class _ReLUOfCustomAfterItsFirstOccurrence(HomOp):
-    """relu(z) of the additional input z, whose first occurrence is in a sum two levels below the input x."""
-
-    def __init__(self, target_output_scale):
-        super().__init__()
-        self.drop_1, self.drop_2 = (HomConstMul((32,)).set_data(torch.rand(32)) for _ in range(2))
-        self.relu = HomReLU(target_output_scale=target_output_scale)
-
-    def forward(self, x, z):
-        z_first = self.drop_2(self.drop_1(x)) + z
-        return self.relu(z) + z_first
-
-
-def test_relu_target_output_scale_on_a_custom_input_that_already_occurred():
-    """z is at the level of its first occurrence, and the ReLU's output is at the target from there. The final sum
-    is at the scale of the ReLU's output, its lower operand."""
-    params = HomParams(n=2 ** 9, full_q_list_precision=((60,),) * 26, pt_scale=2 ** 30, num_special_primes=1,
-                       n_slots=32)
-    pipeline = HomomorphicPipeline(hom=_ReLUOfCustomAfterItsFirstOccurrence(TARGET_OUTPUT_SCALE),
-                                   input_shape={'x': (32,), 'z': (32,)}, custom_n_slots={'z': 32})
-    section = json.loads(pipeline.serialize(params)[0])['pipeline_sections'][PipeSec.HOM]
-    assert Decimal(section['body_output']['pt_scale']) == TARGET_OUTPUT_SCALE
-
-
 @pytest.mark.parametrize('with_modswitch, target, input_scale, constant_bits', [
     (False, 2 ** 35, 2 ** 30, '5.0'),   # the target over the input's scale
     (True, 2 ** 4, 2 ** 50, '14.0'),    # times the dropped 60-bit prime
@@ -335,6 +301,14 @@ def test_target_output_scale_checks_each_mask_of_a_level():
     """Two masks share the last level's scale-up, 2^28 here: each one is at 2^14."""
     with pytest.raises(ValueError, match=r"constants at a scale of 2\^14.0, below the minimum 2\^15"):
         _traced_hom_input_and_output(_running_sum_with_two_masks_per_level(2 ** 18), (32,), pt_scale=2 ** 50)
+
+
+def test_target_output_scale_checks_each_plaintext_of_a_mat_mul_with_masks():
+    """The input has the shape of `dims`, so the implementation kind is 'masks': two plaintexts share the scale-up,
+    2^20 here without a mod switch, and each one is at 2^10."""
+    mat_mul = HomMatMul((4, 32), with_modswitch=False, target_output_scale=2 ** 50).set_data(torch.rand(4, 32))
+    with pytest.raises(ValueError, match=r"constants at a scale of 2\^10.0, below the minimum 2\^15"):
+        _traced_hom_input_and_output(mat_mul, (4, 32), n_axis=-1)
 
 
 def test_target_output_scale_accepts_two_masks_on_a_30_bit_prime():

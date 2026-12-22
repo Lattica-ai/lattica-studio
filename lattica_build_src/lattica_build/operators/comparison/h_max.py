@@ -11,7 +11,7 @@ class HomMax(HomMinMax):
 
     Args:
         **kwargs: Forwarded to `HomMinMax` (`x_accuracy`, `y_accuracy`,
-            `left`, `right`, `tol`, `rows_budget`, `target_output_scale`).
+            `left`, `right`, `tol`, `rows_budget`).
     """
 
     def __init__(self, **kwargs) -> None:
