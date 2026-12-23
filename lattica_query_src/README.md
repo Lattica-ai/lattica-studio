@@ -29,8 +29,10 @@ The client exposes three focused namespaces:
 - `client.query.encrypted()` performs client preprocessing, encryption, worker
   execution, decryption, and postprocessing. `clear()` executes a clear query.
 - `client.encrypted_data.encrypt(data, path, key=key)` encrypts a model's custom
-  inputs (a dict of tensors by input name) into an archive, and
-  `client.encrypted_data.upload(path)` uploads it and asks the worker to load it.
+  inputs into an archive. Pass a dict of tensors by input name for one device.
+  For multiple devices, pass an iterable that yields one dict per device in
+  deployment order, using the same input names for each partition.
+  `client.encrypted_data.upload(path)` uploads the archive and asks the worker to load it.
 
 ### Running the steps separately
 

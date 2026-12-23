@@ -18,7 +18,7 @@ from lattica_query.client.query import QueryAPI
 from lattica_query.errors import HTTPResponseError
 from lattica_query.logging import QUERY_THEME
 from lattica_query.serialization.generated import hom_op_pb2
-from lattica_query.serialization.tensors import deserialize_tensor
+from lattica_query.serialization.tensors import deserialize_tensor, serialize_tensor
 from lattica_query.storage.key_store import load_key_bundle
 from lattica_query.transport import backend as backend_module
 from lattica_query.transport.backend import BackendAPI
@@ -83,28 +83,36 @@ def test_execute_rejects_an_empty_ciphertext():
         QueryAPI(FakeQueryWorker()).execute(b"")
 
 
-def test_encrypt_custom_data_writes_one_entry_per_input(monkeypatch, tmp_path):
+@pytest.mark.parametrize("num_devices", [1, 2])
+def test_encrypt_custom_data_writes_one_entry_per_input(monkeypatch, tmp_path, num_devices):
     _fake_key_artifacts(monkeypatch, encrypted_data_module)
     calls = []
 
     def enc(context, secret_key, pt, *, custom_state_name):
         # the packing of each input comes from the context
         calls.append((context, secret_key, custom_state_name))
-        return b"ct:" + pt
+        return b"ct:" + serialize_tensor(deserialize_tensor(pt))
 
     monkeypatch.setattr(encrypted_data_module.fhe_core, "enc", enc)
-    data = {"db": torch.ones(2, 3), "payloads": torch.arange(4.0)}
+    partitions = [
+        {"db": torch.ones(2, 3) + i, "payloads": torch.arange(4.0) + i}
+        for i in range(num_devices)
+    ]
+    data = partitions[0] if num_devices == 1 else partitions
 
     path = EncryptedDataAPI(http=None, worker=None).encrypt(data, tmp_path / "custom.zip", key=KEY)
 
     assert calls == [
         (b"primary context", (b"crt", b"coefs"), "db"),
         (b"primary context", (b"crt", b"coefs"), "payloads"),
-    ]
+    ] * num_devices
     with zipfile.ZipFile(path) as archive:
-        assert archive.namelist() == ["db.bin", "payloads.bin"]
-        for name, tensor in data.items():
-            torch.testing.assert_close(deserialize_tensor(archive.read(f"{name}.bin")[len(b"ct:"):]), tensor)
+        assert len(archive.namelist()) == 2 * num_devices
+        for index, inputs in enumerate(partitions):
+            suffix = "" if num_devices == 1 else f"_device{index}"
+            for name, tensor in inputs.items():
+                entry = archive.read(f"{name}{suffix}.bin")
+                torch.testing.assert_close(deserialize_tensor(entry[len(b"ct:"):]), tensor)
 
 
 class FakeKeysBackend:
