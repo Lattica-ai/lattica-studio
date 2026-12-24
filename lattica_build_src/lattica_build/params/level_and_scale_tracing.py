@@ -235,7 +235,7 @@ def _warn_on_target_precision_loss(target_output_scale, input_scale, constants_s
 
 def infer_constant_mul_modswitch(op, hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int] | None = None, constants_sharing_target: int = 1) -> HomValue:
     """infer_optional_modswitch for an op whose constants are scaled up by op.pt_scale, or by the factor that
-    op.target_output_scale sets. With a target, op.pt_scale becomes that factor: the backend multiplies by it.
+    op.target_output_scale sets. With a target, op.pt_scale becomes that factor.
     Without one, op.pt_scale needs with_modswitch=False: with a mod switch the output would land at
     input scale * pt_scale / the dropped prime, which the build picks."""
     target_output_scale = op.target_output_scale

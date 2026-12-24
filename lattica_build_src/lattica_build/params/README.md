@@ -160,9 +160,6 @@ The build raises `ValueError` when:
 - the op multiplies by no constant: a polynomial of degree 0, a `HomRunningSum` along another axis than the slot
   axis, a `HomExpand` or `HomRunningSum` with no stage.
 
-`HomExpand` and `HomRunningSum` spread the target's factor, `target_output_scale` ÷ input `pt_scale`, evenly over their
-levels, and their last level takes the exact remainder: an even split keeps the masks' rounding error smallest.
-
 It warns when the target puts each of the op's constants more than 10 bits (`MAX_TARGET_PRECISION_LOSS_BITS`) below
 its scale without a target: the constant's rounding error grows by the same factor. A constant takes the n-th root of
 the target's factor when n constants share it: the `stages_per_level` × levels masks of `HomExpand` and

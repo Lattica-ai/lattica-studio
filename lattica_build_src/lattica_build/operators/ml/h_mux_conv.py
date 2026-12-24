@@ -142,7 +142,7 @@ class HomMuxConv(HomConvBase):
         self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
         self.with_modswitch = with_modswitch
         self.target_output_scale = target_output_scale
-        # the weight's scale-up the target resolves to when the levels are traced, which the backend multiplies by
+        # the weight's scale-up the target resolves to when the levels are traced
         self.pt_scale = None
         self.bias = bias
         self.row_gap = row_gap
