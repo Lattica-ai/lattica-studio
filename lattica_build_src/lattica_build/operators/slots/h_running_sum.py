@@ -24,9 +24,9 @@ class HomRunningSum(SlotOp):
         stages_per_level: Optional number of stages grouped per consumed level.
             It should divide the selected stage count exactly.
         rows_budget: Optional allowed modulus rows for modswitch inference.
-        target_output_scale: Optional plaintext scale of the output: the masks of the
-            last level are scaled so that the output lands on it. Only for a running
-            sum along the slot axis.
+        target_output_scale: Optional plaintext scale of the output: the masks are
+            scaled so that the output lands on it. Only for a running sum along the
+            slot axis.
 
     The sums run within each period, so the output keeps the input's shape and
     n_slots. The input's slot axis holds at most n_slots values, zero-padded to

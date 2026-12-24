@@ -25,8 +25,8 @@ class HomExpand(SlotOp):
         stages_per_level: Optional number of stages grouped per consumed level.
             It should divide the selected stage count exactly.
         rows_budget: Optional allowed modulus rows for modswitch inference.
-        target_output_scale: Optional plaintext scale of the output: the masks of the
-            last level are scaled so that the output lands on it.
+        target_output_scale: Optional plaintext scale of the output: the masks are
+            scaled so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.Expand
