@@ -299,8 +299,8 @@ def infer_adjust_levels_and_scale(shaped_output: HomValue, input_2: HomValue) ->
     return shaped_output.make_copy(active_rows=lower.active_rows, active_cols=lower.active_cols,
                                    pt_scale=lower.pt_scale)
 
-def init_levels_after_bootstrap(input, hom_params, target_output_scale=None):
-    """Initialize the active rows and cols for a fresh ciphertext. Its pt_scale is the input's, or
+def infer_bootstrap(input, hom_params, target_output_scale=None):
+    """The output of a bootstrap: a fresh ciphertext's active rows and cols, at the input's pt_scale, or at
     target_output_scale if it is a number."""
     mod_chain = hom_params.mod_chain
     rows = copy.deepcopy(mod_chain.section_rows["pipeline"])

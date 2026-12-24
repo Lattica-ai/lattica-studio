@@ -2,7 +2,7 @@
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.params.level_and_scale_tracing import init_levels_after_bootstrap
+from lattica_build.params.level_and_scale_tracing import infer_bootstrap
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 # The input is encrypted under the 50-bit q_base modulus, and 2**11 is the
@@ -42,4 +42,4 @@ class HomRingSwitch(HomOp):
         # The switch bootstraps the sub-ring ciphertext, so level consumption restarts
         # from the refreshed chain. The bootstrap targets target_output_scale, or the
         # input scale when it is None.
-        return init_levels_after_bootstrap(input, hom_params, self.target_output_scale)
+        return infer_bootstrap(input, hom_params, self.target_output_scale)
