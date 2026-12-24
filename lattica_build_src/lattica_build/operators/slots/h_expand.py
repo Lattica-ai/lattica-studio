@@ -87,7 +87,8 @@ class HomExpand(SlotOp):
             num_levels=num_levels,
             rows_budget=self.rows_budget,
             target_output_scale=self.target_output_scale,
-            constants_per_level=self.stages_per_level or 1,
+            # the backend spreads the target's factor evenly over the levels' masks
+            constants_sharing_target=(self.stages_per_level or 1) * num_levels,
         )
 
     def forward_clear(self, input):

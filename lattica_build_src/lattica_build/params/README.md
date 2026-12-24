@@ -150,8 +150,7 @@ switch the output would land at that product divided by the dropped prime, which
 
 Every op that scales up a constant also takes `target_output_scale`: the `pt_scale` its output should have.
 The op then picks the constant's scale-up itself, `target_output_scale` × dropped primes ÷ input `pt_scale`,
-and consumes the same levels as without it. The build resolves that scale-up: on `HomConstMul`, `HomMatMul`,
-`HomConv` and `HomMuxConv` the backend gets it as the op's `pt_scale`.
+and consumes the same levels as without it.
 
 `Bootstrap` and `HomRingSwitch` take it too: their output is refreshed at that scale.
 
@@ -161,11 +160,14 @@ The build raises `ValueError` when:
 - the op multiplies by no constant: a polynomial of degree 0, a `HomRunningSum` along another axis than the slot
   axis, a `HomExpand` or `HomRunningSum` with no stage.
 
+`HomExpand` and `HomRunningSum` spread the target's factor, `target_output_scale` ÷ input `pt_scale`, evenly over their
+levels, and their last level takes the exact remainder: an even split keeps the masks' rounding error smallest.
+
 It warns when the target puts each of the op's constants more than 10 bits (`MAX_TARGET_PRECISION_LOSS_BITS`) below
-its scale without a target: the constant's rounding error grows by the same factor. For one constant per level that
-factor is input `pt_scale` ÷ `target_output_scale`. A level whose k constants share the scale-up takes its k-th root:
-k = `stages_per_level` on `HomExpand` and `HomRunningSum`, and 2 on a `HomMatMul` whose implementation kind is
-`'masks'`, which encodes two plaintexts.
+its scale without a target: the constant's rounding error grows by the same factor. A constant takes the n-th root of
+the target's factor when n constants share it: the `stages_per_level` × levels masks of `HomExpand` and
+`HomRunningSum`, the two plaintexts of a `HomMatMul` whose implementation kind is `'masks'`, and one constant
+elsewhere (a polynomial's coefficients take all of it).
 
 A target below the input's `pt_scale` also lowers the output's precision, whatever the constant's scale: the same
 noise weighs more at a smaller scale.

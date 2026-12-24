@@ -280,18 +280,18 @@ def test_target_output_scale_is_the_traced_scale_at_the_same_level(name):
     assert (targeted["active_rows"], targeted["active_cols"]) == (default["active_rows"], default["active_cols"])
 
 
-# Every input is at 2^30, so each case's constants are 11 bits below their scale without a target.
-@pytest.mark.parametrize('build_op, input_shape, n_axis', [
-    (lambda: HomConstMul((32,), target_output_scale=2 ** 19).set_data(torch.rand(32)), (32,), None),
-    # two masks share the last level's scale-up, 2^22 below the one without a target
-    (lambda: HomRunningSum(k=16, stage_sizes=(2, 2, 2, 2), stages_per_level=2, target_output_scale=2 ** 8),
-     (32,), None),
+# Each case's constants are 11 bits below their scale without a target.
+@pytest.mark.parametrize('build_op, input_shape, n_axis, input_scale', [
+    (lambda: HomConstMul((32,), target_output_scale=2 ** 19).set_data(torch.rand(32)), (32,), None, 2 ** 30),
+    # two levels of two masks share the target's factor, 2^44
+    (lambda: HomRunningSum(k=16, stage_sizes=(2, 2, 2, 2), stages_per_level=2, target_output_scale=2 ** 6),
+     (32,), None, 2 ** 50),
     # the input has the shape of `dims`, so the implementation kind is 'masks': two plaintexts share the scale-up
-    (lambda: HomMatMul((4, 32), target_output_scale=2 ** 8).set_data(torch.rand(4, 32)), (4, 32), -1),
-], ids=['const_mul', 'running_sum-two_masks_per_level', 'mat_mul-masks'])
-def test_target_output_scale_warns_on_a_precision_loss(build_op, input_shape, n_axis):
+    (lambda: HomMatMul((4, 32), target_output_scale=2 ** 8).set_data(torch.rand(4, 32)), (4, 32), -1, 2 ** 30),
+], ids=['const_mul', 'running_sum-two_levels_of_two_masks', 'mat_mul-masks'])
+def test_target_output_scale_warns_on_a_precision_loss(build_op, input_shape, n_axis, input_scale):
     with pytest.warns(UserWarning, match=r"puts each of the op's constants 11\.0 bits below"):
-        _traced_hom_input_and_output(build_op(), input_shape, n_axis=n_axis)
+        _traced_hom_input_and_output(build_op(), input_shape, n_axis=n_axis, pt_scale=input_scale)
 
 
 def test_target_output_scale_at_the_largest_precision_loss_does_not_warn():

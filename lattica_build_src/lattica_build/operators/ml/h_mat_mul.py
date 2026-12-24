@@ -161,7 +161,7 @@ class HomMatMul(HomOp):
         return infer_constant_mul_modswitch(
             self, hom_params, input, with_modswitch=self.with_modswitch, rows_budget=self.rows_budget,
             # The masks implementation encodes two plaintexts, each at the square root of the scale-up
-            constants_per_level=2 if self._impl_kind == 'masks' else 1,
+            constants_sharing_target=2 if self._impl_kind == 'masks' else 1,
         )
 
     def forward_clear(self, input):
