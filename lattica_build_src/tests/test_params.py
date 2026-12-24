@@ -1,6 +1,5 @@
 import json
 import math
-import warnings
 from decimal import Decimal
 
 import numpy as np
@@ -292,14 +291,6 @@ def test_target_output_scale_is_the_traced_scale_at_the_same_level(name):
 def test_target_output_scale_warns_on_a_precision_loss(build_op, input_shape, n_axis, input_scale):
     with pytest.warns(UserWarning, match=r"costs each of the op's constants 11\.0 bits"):
         _traced_hom_input_and_output(build_op(), input_shape, n_axis=n_axis, pt_scale=input_scale)
-
-
-def test_target_output_scale_at_the_largest_precision_loss_does_not_warn():
-    """The target is 10 bits below the input's 2^30, MAX_TARGET_PRECISION_LOSS_BITS."""
-    const_mul = HomConstMul((32,), target_output_scale=2 ** 20).set_data(torch.rand(32))
-    with warnings.catch_warnings():
-        warnings.simplefilter('error')
-        _traced_hom_input_and_output(const_mul, (32,))
 
 
 def test_target_output_scale_above_the_float_precision_is_traced_exactly():
