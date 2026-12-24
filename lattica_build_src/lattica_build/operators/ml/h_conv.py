@@ -8,7 +8,7 @@ import torch.nn.functional as functional
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import infer_constant_mul_modswitch
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
@@ -132,6 +132,8 @@ class HomConv(HomConvBase):
         self.groups = groups
         self.bias = bias
         self.target_output_scale = target_output_scale
+        # the weight's scale-up the target resolves to when the levels are traced, which the backend multiplies by
+        self.pt_scale = None
         self.strided = self.stride != (1, 1)
         self.stride_pitch = tuple(s * d for s, d in zip(self.stride, self.dilation))
 
@@ -173,14 +175,7 @@ class HomConv(HomConvBase):
         """Infer post-conv level/scale via optional modswitch policy."""
         # TODO: add with_modswitch and rows_budget parameters to the constructor
         # of HomConv and use them here.
-        return infer_optional_modswitch(
-            hom_params,
-            input,
-            with_modswitch=True,
-            rows_budget=None,
-            op_scale_up=None,
-            target_output_scale=self.target_output_scale,
-        )
+        return infer_constant_mul_modswitch(self, hom_params, input, with_modswitch=True)
 
     def set_data(self, *data: torch.Tensor, **kwargs) -> "HomConv":
         """Set convolution weight (and optional bias) tensors with validation."""

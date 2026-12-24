@@ -7,7 +7,7 @@ import torch
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
 from lattica_build.operators.ml.h_mux_conv import next_pow2
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import infer_constant_mul_modswitch
 
 from lattica_build.params.shape_tracing import infer_broadcast_output_shape, infer_remove_axis_output_shape, \
     infer_constant_packing_n_slots, to_pos_axis, to_neg_axis
@@ -26,9 +26,10 @@ class HomMatMul(HomOp):
             `mul_axis` matches the input `n_axis`.
         with_modswitch: Whether to apply optional post-op modswitch.
         rows_budget: Optional allowed modulus rows for modswitch inference.
-        pt_scale: Optional plaintext scale-up used during inference.
-        target_output_scale: Optional plaintext scale of the output, in place of
-            `pt_scale`: the multiplicand is scaled up so that the output lands on it.
+        pt_scale: Optional plaintext scale-up used during inference, only without
+            a mod switch.
+        target_output_scale: Optional plaintext scale of the output, only with a
+            mod switch: the multiplicand is scaled up so that the output lands on it.
         max_rotation_keys: Optional cap on the rotation keys the backend
             implementation may use. A tighter budget buys the keys back with
             more rotation stages.
@@ -157,13 +158,8 @@ class HomMatMul(HomOp):
         **kwargs,
     ) -> HomValue:
         """Infer optional modswitch and scale-up policy for matmul."""
-        return infer_optional_modswitch(
-            hom_params,
-            input,
-            with_modswitch=self.with_modswitch,
-            rows_budget=self.rows_budget,
-            op_scale_up=self.pt_scale,
-            target_output_scale=self.target_output_scale,
+        return infer_constant_mul_modswitch(
+            self, hom_params, input, with_modswitch=self.with_modswitch, rows_budget=self.rows_budget,
             # The masks implementation encodes two plaintexts, each at the square root of the scale-up
             constants_per_level=2 if self._impl_kind == 'masks' else 1,
         )
