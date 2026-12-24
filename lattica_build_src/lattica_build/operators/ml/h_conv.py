@@ -132,7 +132,7 @@ class HomConv(HomConvBase):
         self.groups = groups
         self.bias = bias
         self.target_output_scale = target_output_scale
-        # the weight's scale-up the target resolves to when the levels are traced
+        # set from target_output_scale when the levels are traced
         self.pt_scale = None
         self.strided = self.stride != (1, 1)
         self.stride_pitch = tuple(s * d for s, d in zip(self.stride, self.dilation))
