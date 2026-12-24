@@ -180,22 +180,13 @@ def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_mods
         if with_modswitch=False, scale-up by the default pt_scale.
     if op_scale_up is a number, scale-up by that number.
     if target_output_scale is a number, the op scales up by the factor that brings the output's pt_scale to it
-    across the mod switch, which it needs, so op_scale_up must be None. The op's constants_sharing_target constants
-    share that factor (see _warn_on_target_precision_loss).
+    across the mod switch, which it needs. Each of its constants_sharing_target constants then loses
+    log2(input scale / target) / constants_sharing_target bits, and more than MAX_TARGET_PRECISION_LOSS_BITS warns.
 
     """
-    return infer_optional_modswitch_and_scale_up(
-        hom_params, input, with_modswitch, rows_budget, op_scale_up, target_output_scale, constants_sharing_target)[0]
-
-
-def infer_optional_modswitch_and_scale_up(hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int], op_scale_up: int | None, target_output_scale: int | None = None, constants_sharing_target: int = 1) -> Tuple[HomValue, int | Decimal]:
-    """Runs infer_optional_modswitch and also returns the scale-up of the op's constants."""
     if target_output_scale is not None and not with_modswitch:
         raise ValueError(f"target_output_scale={target_output_scale} needs with_modswitch=True: without a mod switch "
                          f"a target only sets the constant's scale, which pt_scale does.")
-    if op_scale_up is not None and target_output_scale is not None:
-        raise ValueError(f"Got both a scale-up for the op's constant ({op_scale_up}) and "
-                         f"target_output_scale={target_output_scale}: each one sets the constant's scale, give one.")
     if not with_modswitch:
         if op_scale_up is None:
             op_scale_up = hom_params.pt_scale
@@ -210,42 +201,28 @@ def infer_optional_modswitch_and_scale_up(hom_params: 'HomParams', input: HomVal
         res = apply_drop_config(hom_params.mod_chain, res, drop_config)
 
     if target_output_scale is None:
-        return res, op_scale_up
-    _warn_on_target_precision_loss(target_output_scale, input.pt_scale, constants_sharing_target)
-    scale_up = Decimal(target_output_scale) * drop_config[2] / Decimal(input.pt_scale)
-    # a Decimal: an int above 2^53 is rounded when the trace is written
-    return res.make_copy(pt_scale=Decimal(target_output_scale)), scale_up
-
-
-def _warn_on_target_precision_loss(target_output_scale, input_scale, constants_sharing_target):
-    """Warn when target_output_scale puts each of the op's constants more than MAX_TARGET_PRECISION_LOSS_BITS bits
-    below its scale without a target. That factor is (input scale / target)^(1 / constants_sharing_target), since
-    the constants' size and packing and the dropped primes do not depend on the target."""
-    loss_bits = math.log2(Decimal(input_scale) / Decimal(target_output_scale)) / constants_sharing_target
+        return res
+    loss_bits = math.log2(Decimal(input.pt_scale) / Decimal(target_output_scale)) / constants_sharing_target
     if loss_bits > MAX_TARGET_PRECISION_LOSS_BITS:
-        smallest_target = math.ceil(
-            Decimal(input_scale) / 2 ** (MAX_TARGET_PRECISION_LOSS_BITS * constants_sharing_target))
-        warnings.warn(
-            f"target_output_scale={target_output_scale} puts each of the op's constants {loss_bits:.1f} bits below "
-            f"its scale without a target, so their rounding error grows that much. A target_output_scale of at least "
-            f"{smallest_target} costs at most {MAX_TARGET_PRECISION_LOSS_BITS} bits.")
+        warnings.warn(f"target_output_scale={target_output_scale} costs each of the op's constants "
+                      f"{loss_bits:.1f} bits of precision")
+    # a Decimal: an int above 2^53 is rounded when the trace is written
+    return res.make_copy(pt_scale=Decimal(target_output_scale))
 
 
 def infer_constant_mul_modswitch(op, hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int] | None = None, constants_sharing_target: int = 1) -> HomValue:
-    """Runs infer_optional_modswitch for an op scaled up by op.pt_scale or op.target_output_scale. With a target, it
-    sets op.pt_scale to the resolved factor. Without one, op.pt_scale needs with_modswitch=False, since a mod switch
-    would land the output at a scale the build picks."""
-    target_output_scale = op.target_output_scale
-    if target_output_scale is None and op.pt_scale is not None and with_modswitch:
-        raise ValueError(f"pt_scale={op.pt_scale} needs with_modswitch=False: with a mod switch, set the output's "
-                         f"scale with target_output_scale.")
-    output, scale_up = infer_optional_modswitch_and_scale_up(
-        hom_params, input, with_modswitch, rows_budget,
-        # with a target, op.pt_scale holds the factor an earlier trace resolved
-        op_scale_up=None if target_output_scale is not None else op.pt_scale,
-        target_output_scale=target_output_scale, constants_sharing_target=constants_sharing_target)
-    if target_output_scale is not None:
-        op.pt_scale = scale_up
+    """infer_optional_modswitch for an op scaled up by op.pt_scale, which needs with_modswitch=False, or by
+    op.target_output_scale, which sets op.pt_scale to the factor it resolves to."""
+    if op.target_output_scale is None:
+        if op.pt_scale is not None and with_modswitch:
+            raise ValueError(f"pt_scale={op.pt_scale} needs with_modswitch=False: with a mod switch, set the "
+                             f"output's scale with target_output_scale.")
+        return infer_optional_modswitch(hom_params, input, with_modswitch, rows_budget, op.pt_scale)
+    output = infer_optional_modswitch(hom_params, input, with_modswitch, rows_budget, None,
+                                      op.target_output_scale, constants_sharing_target)
+    dropped_prime = _get_config_for_row_or_col(
+        hom_params.mod_chain, input.active_rows, input.active_cols, rows_budget=rows_budget)[2]
+    op.pt_scale = Decimal(op.target_output_scale) * dropped_prime / Decimal(input.pt_scale)
     return output
 
 def infer_modswitch_by_num_levels(hom_params: 'HomParams', input: HomValue, num_levels: int, rows_budget: Sequence[int], target_output_scale: int | None = None, constants_sharing_target: int = 1) -> HomValue:

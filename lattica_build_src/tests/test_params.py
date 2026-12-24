@@ -290,7 +290,7 @@ def test_target_output_scale_is_the_traced_scale_at_the_same_level(name):
     (lambda: HomMatMul((4, 32), target_output_scale=2 ** 8).set_data(torch.rand(4, 32)), (4, 32), -1, 2 ** 30),
 ], ids=['const_mul', 'running_sum-two_levels_of_two_masks', 'mat_mul-masks'])
 def test_target_output_scale_warns_on_a_precision_loss(build_op, input_shape, n_axis, input_scale):
-    with pytest.warns(UserWarning, match=r"puts each of the op's constants 11\.0 bits below"):
+    with pytest.warns(UserWarning, match=r"costs each of the op's constants 11\.0 bits"):
         _traced_hom_input_and_output(build_op(), input_shape, n_axis=n_axis, pt_scale=input_scale)
 
 
