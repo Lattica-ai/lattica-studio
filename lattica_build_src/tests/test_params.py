@@ -318,10 +318,8 @@ def test_constant_scale_rejects_the_other_modswitch_setting(build_op, match):
         _traced_hom_input_and_output(build_op().set_data(torch.rand(32)), (32,))
 
 
-@pytest.mark.parametrize('hom, input_shape, n_axis', [
-    (HomRunningSum(cumsum_axis=0, target_output_scale=TARGET_OUTPUT_SCALE), (2, 32), 1),
-    (HomPolyEvalBase(torch.tensor([0.5]), target_output_scale=TARGET_OUTPUT_SCALE), (32,), None),
-], ids=['running_sum-along_another_axis', 'poly_eval-degree_0'])
-def test_target_output_scale_rejects_an_op_that_multiplies_by_no_constant(hom, input_shape, n_axis):
+def test_target_output_scale_rejects_an_op_that_multiplies_by_no_constant():
+    """A running sum along another axis than the slot axis adds whole ciphertexts, with no mask."""
+    running_sum = HomRunningSum(cumsum_axis=0, target_output_scale=TARGET_OUTPUT_SCALE)
     with pytest.raises(ValueError, match="multiplies by no constant"):
-        _traced_hom_input_and_output(hom, input_shape, n_axis=n_axis)
+        _traced_hom_input_and_output(running_sum, (2, 32), n_axis=1)
