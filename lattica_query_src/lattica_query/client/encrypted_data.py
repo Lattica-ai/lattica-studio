@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import lattica_fhe_core as fhe_core
 
-from ..logging import QUERY_THEME, OperationLog, log_size_info
+from ..logging import QUERY_THEME, OperationLog, log_info, log_size_info
 from ..serialization.artifacts import ExtendedContext, ExtendedSecretKey
 from ..serialization.in_process_tensor_transport import materialize_native_outputs
 from ..serialization.tensors import serialize_tensor
@@ -71,6 +71,9 @@ class EncryptedDataAPI:
         path = Path(path)
         with OperationLog("uploading encrypted data", theme=QUERY_THEME):
             self._upload_file(path)
+        if not self._http.is_worker_up():
+            log_info("encrypted data will load on the first query after the worker starts")
+            return
         with OperationLog("loading encrypted data", theme=QUERY_THEME):
             self._worker.load_encrypted_data()
 

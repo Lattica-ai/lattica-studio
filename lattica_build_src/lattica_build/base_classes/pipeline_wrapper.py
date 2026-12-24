@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Iterable, Mapping
 
 import torch
 
@@ -12,6 +13,7 @@ DEFAULT_ACCURACY = 1 / 2 ** 10
 class PipelineWrapper(ABC):
     """User-facing definition of a buildable Lattica pipeline."""
 
+    num_devices: int = 1
     hom_pipeline = None
     exmpl_pt = None
     custom_data = None
@@ -44,7 +46,8 @@ class PipelineWrapper(ABC):
     def _set_custom_data(self) -> None:
         self.custom_data = {}
 
-    def get_custom_data(self) -> dict:
+    def get_custom_data(self) -> Mapping[str, torch.Tensor] | Iterable[Mapping[str, torch.Tensor]]:
+        """Return the custom inputs for one device or yield one mapping per device in order."""
         self._set_custom_data()
         return self.custom_data
 
