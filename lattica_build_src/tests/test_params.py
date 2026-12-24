@@ -1,5 +1,6 @@
 import json
 import math
+import warnings
 from decimal import Decimal
 
 import numpy as np
@@ -222,9 +223,6 @@ OPS_WITH_TARGET_OUTPUT_SCALE = {
     'const_mul': (lambda target: HomConstMul((32,), target_output_scale=target).set_data(torch.rand(32)), (32,), {}),
     'mat_mul': (
         lambda target: HomMatMul((4, 32), target_output_scale=target).set_data(torch.rand(4, 32)), (32,), {}),
-    'mat_mul-no_modswitch': (
-        lambda target: HomMatMul((4, 32), with_modswitch=False, target_output_scale=target).set_data(
-            torch.rand(4, 32)), (32,), {'pt_scale': 2 ** 10}),   # the matrix's scale is the target over the input's
     'linear': (
         lambda target: HomLinear((4, 32), target_output_scale=target).set_data(torch.rand(4, 32), torch.rand(4)),
         (32,), {}),
@@ -282,40 +280,26 @@ def test_target_output_scale_is_the_traced_scale_at_the_same_level(name):
     assert (targeted["active_rows"], targeted["active_cols"]) == (default["active_rows"], default["active_cols"])
 
 
-@pytest.mark.parametrize('with_modswitch, target, input_scale, constant_bits', [
-    (False, 2 ** 35, 2 ** 30, '5.0'),   # the target over the input's scale
-    (True, 2 ** 4, 2 ** 50, '14.0'),    # times the dropped 60-bit prime
-], ids=['without_modswitch', 'with_modswitch'])
-def test_target_output_scale_rejects_a_constant_scale_below_the_minimum(with_modswitch, target, input_scale,
-                                                                        constant_bits):
-    const_mul = HomConstMul((32,), with_modswitch=with_modswitch, target_output_scale=target).set_data(torch.rand(32))
-    with pytest.raises(ValueError, match=rf"constants at a scale of 2\^{constant_bits}, below the minimum 2\^15"):
-        _traced_hom_input_and_output(const_mul, (32,), pt_scale=input_scale)
+# Each case's constants are 11 bits below their scale without a target.
+@pytest.mark.parametrize('build_op, input_shape, n_axis, input_scale', [
+    (lambda: HomConstMul((32,), target_output_scale=2 ** 19).set_data(torch.rand(32)), (32,), None, 2 ** 30),
+    # two levels of two masks share the target's factor, 2^44
+    (lambda: HomRunningSum(k=16, stage_sizes=(2, 2, 2, 2), stages_per_level=2, target_output_scale=2 ** 6),
+     (32,), None, 2 ** 50),
+    # the input has the shape of `dims`, so the implementation kind is 'masks': two plaintexts share the scale-up
+    (lambda: HomMatMul((4, 32), target_output_scale=2 ** 8).set_data(torch.rand(4, 32)), (4, 32), -1, 2 ** 30),
+], ids=['const_mul', 'running_sum-two_levels_of_two_masks', 'mat_mul-masks'])
+def test_target_output_scale_warns_on_a_precision_loss(build_op, input_shape, n_axis, input_scale):
+    with pytest.warns(UserWarning, match=r"costs each of the op's constants 11\.0 bits"):
+        _traced_hom_input_and_output(build_op(), input_shape, n_axis=n_axis, pt_scale=input_scale)
 
 
-def _running_sum_with_two_masks_per_level(target_output_scale):
-    return HomRunningSum(k=16, stage_sizes=(2, 2, 2, 2), stages_per_level=2, target_output_scale=target_output_scale)
-
-
-def test_target_output_scale_checks_each_mask_of_a_level():
-    """Two masks share the last level's scale-up, 2^28 here: each one is at 2^14."""
-    with pytest.raises(ValueError, match=r"constants at a scale of 2\^14.0, below the minimum 2\^15"):
-        _traced_hom_input_and_output(_running_sum_with_two_masks_per_level(2 ** 18), (32,), pt_scale=2 ** 50)
-
-
-def test_target_output_scale_checks_each_plaintext_of_a_mat_mul_with_masks():
-    """The input has the shape of `dims`, so the implementation kind is 'masks': two plaintexts share the scale-up,
-    2^20 here without a mod switch, and each one is at 2^10."""
-    mat_mul = HomMatMul((4, 32), with_modswitch=False, target_output_scale=2 ** 50).set_data(torch.rand(4, 32))
-    with pytest.raises(ValueError, match=r"constants at a scale of 2\^10.0, below the minimum 2\^15"):
-        _traced_hom_input_and_output(mat_mul, (4, 32), n_axis=-1)
-
-
-def test_target_output_scale_accepts_two_masks_on_a_30_bit_prime():
-    """A target equal to the input's pt_scale leaves each mask at the scale it has without a target, 2^15."""
-    output = _traced_hom_input_and_output(
-        _running_sum_with_two_masks_per_level(2 ** 30), (32,), full_q_list_precision=((30,),) * 8)[1]
-    assert Decimal(output["pt_scale"]) == 2 ** 30
+def test_target_output_scale_at_the_largest_precision_loss_does_not_warn():
+    """The target is 10 bits below the input's 2^30, MAX_TARGET_PRECISION_LOSS_BITS."""
+    const_mul = HomConstMul((32,), target_output_scale=2 ** 20).set_data(torch.rand(32))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        _traced_hom_input_and_output(const_mul, (32,))
 
 
 def test_target_output_scale_above_the_float_precision_is_traced_exactly():
@@ -324,17 +308,18 @@ def test_target_output_scale_above_the_float_precision_is_traced_exactly():
     assert Decimal(_traced_hom_input_and_output(const_mul, (32,))[1]["pt_scale"]) == target
 
 
-def test_target_output_scale_rejects_a_scale_up_of_the_constant():
-    """pt_scale and target_output_scale each set the constant's scale."""
-    const_mul = HomConstMul((32,), pt_scale=2 ** 20, target_output_scale=TARGET_OUTPUT_SCALE).set_data(torch.rand(32))
-    with pytest.raises(ValueError, match="each one sets the constant's scale"):
-        _traced_hom_input_and_output(const_mul, (32,))
+@pytest.mark.parametrize('build_op, match', [
+    (lambda: HomConstMul((32,), pt_scale=2 ** 20), 'pt_scale=1048576 needs with_modswitch=False'),
+    (lambda: HomConstMul((32,), with_modswitch=False, target_output_scale=TARGET_OUTPUT_SCALE),
+     'target_output_scale=34359738368 needs with_modswitch=True'),
+], ids=['pt_scale-with_modswitch', 'target_output_scale-without_modswitch'])
+def test_constant_scale_rejects_the_other_modswitch_setting(build_op, match):
+    with pytest.raises(ValueError, match=match):
+        _traced_hom_input_and_output(build_op().set_data(torch.rand(32)), (32,))
 
 
-@pytest.mark.parametrize('hom, input_shape, n_axis', [
-    (HomRunningSum(cumsum_axis=0, target_output_scale=TARGET_OUTPUT_SCALE), (2, 32), 1),
-    (HomPolyEvalBase(torch.tensor([0.5]), target_output_scale=TARGET_OUTPUT_SCALE), (32,), None),
-], ids=['running_sum-along_another_axis', 'poly_eval-degree_0'])
-def test_target_output_scale_rejects_an_op_that_multiplies_by_no_constant(hom, input_shape, n_axis):
+def test_target_output_scale_rejects_an_op_that_multiplies_by_no_constant():
+    """A running sum along another axis than the slot axis adds whole ciphertexts, with no mask."""
+    running_sum = HomRunningSum(cumsum_axis=0, target_output_scale=TARGET_OUTPUT_SCALE)
     with pytest.raises(ValueError, match="multiplies by no constant"):
-        _traced_hom_input_and_output(hom, input_shape, n_axis=n_axis)
+        _traced_hom_input_and_output(running_sum, (2, 32), n_axis=1)

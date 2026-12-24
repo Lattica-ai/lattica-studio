@@ -4,7 +4,7 @@ from typing import Sequence
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import infer_constant_mul_modswitch
 from lattica_build.params.shape_tracing import infer_broadcast_output_shape, infer_constant_packing_n_slots
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
@@ -18,9 +18,10 @@ class HomConstMul(HomOp):
         dims: Plaintext constant tensor dimensions used for broadcast inference.
         with_modswitch: Whether to apply optional post-op modswitch.
         rows_budget: Optional allowed modulus rows for modswitch inference.
-        pt_scale: Plaintext scale-up contributed by the constant.
-        target_output_scale: Optional plaintext scale of the output, in place of
-            `pt_scale`: the constant is scaled up so that the output lands on it.
+        pt_scale: Plaintext scale-up contributed by the constant, only without
+            a mod switch.
+        target_output_scale: Optional plaintext scale of the output, only with a
+            mod switch: the constant is scaled up so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.ConstMul
@@ -52,14 +53,8 @@ class HomConstMul(HomOp):
         **kwargs,
     ) -> HomValue:
         """Infer optional modswitch and scale-up effects for the constant mul."""
-        return infer_optional_modswitch(
-            hom_params,
-            input,
-            with_modswitch=self.with_modswitch,
-            rows_budget=self.rows_budget,
-            op_scale_up=self.pt_scale,
-            target_output_scale=self.target_output_scale,
-        )
+        return infer_constant_mul_modswitch(
+            self, hom_params, input, with_modswitch=self.with_modswitch, rows_budget=self.rows_budget)
 
     def forward_clear(self, input):
         return input * self._clear_constant(input)

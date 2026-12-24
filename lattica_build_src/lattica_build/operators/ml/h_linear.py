@@ -17,11 +17,12 @@ class HomLinear(SequentialHomOp):
         dims: Shape of the plaintext weight tensor.
         bias: Whether to append a bias `HomConstAdd` stage.
         mul_axis: Axis reduced by the matmul stage.
-        mul_scale: Optional plaintext scale-up applied in matmul inference.
+        mul_scale: Optional plaintext scale-up applied in matmul inference, only
+            without a mod switch.
         with_modswitch: Whether to apply optional post-op modswitch in the
             matmul stage.
-        target_output_scale: Optional plaintext scale of the output, in place of
-            `mul_scale`: the weight is scaled up so that the output lands on it.
+        target_output_scale: Optional plaintext scale of the output, only with a
+            mod switch: the weight is scaled up so that the output lands on it.
     """
 
     def __init__(

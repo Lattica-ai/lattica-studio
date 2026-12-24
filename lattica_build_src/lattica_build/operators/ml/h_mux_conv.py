@@ -12,7 +12,7 @@ import torch
 from lattica_build.base_classes.hom_value import HomValue, to_neg_axis
 from lattica_build.operators.ml.h_conv import HomConvBase
 from lattica_build.operators.slots.ring_utils import repeat_axis
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import infer_constant_mul_modswitch
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
@@ -142,6 +142,8 @@ class HomMuxConv(HomConvBase):
         self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
         self.with_modswitch = with_modswitch
         self.target_output_scale = target_output_scale
+        # set from target_output_scale when the levels are traced
+        self.pt_scale = None
         self.bias = bias
         self.row_gap = row_gap
         self.keep_gap = keep_gap
@@ -163,9 +165,7 @@ class HomMuxConv(HomConvBase):
         return _infer_mux_output(input, input_layout.period, output_layout.period, internal_n)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
-        return infer_optional_modswitch(hom_params, input, with_modswitch=self.with_modswitch,
-                                        rows_budget=None, op_scale_up=None,
-                                        target_output_scale=self.target_output_scale)
+        return infer_constant_mul_modswitch(self, hom_params, input, with_modswitch=self.with_modswitch)
 
     def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomMuxConv":
         self._validate_parameters(weight, bias)
