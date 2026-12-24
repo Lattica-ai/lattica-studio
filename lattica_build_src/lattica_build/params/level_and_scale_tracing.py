@@ -1,6 +1,8 @@
 """See `params/README.md` for usage details."""
 
 import copy
+import math
+import warnings
 
 import torch
 
@@ -9,6 +11,10 @@ from typing import Sequence, Tuple
 from decimal import Decimal
 
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
+
+
+# A target_output_scale that costs an op's constants more than this many bits of precision draws a warning.
+MAX_TARGET_PRECISION_LOSS_BITS = 10
 
 
 class ModulusChain():
@@ -166,33 +172,72 @@ def apply_drop_config(
         pt_scale=new_scale,
     )
 
-def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int], op_scale_up: int | None) -> HomValue:
+def infer_optional_modswitch(hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int], op_scale_up: int | None, target_output_scale: int | None = None, constants_sharing_target: int = 1) -> HomValue:
     """Optionally drop a single row/col based on an optional with_modswitch flag.
 
     if op_scale_up is None:
         if with_modswitch=True, scale-up by the same prime we later scale-down by (so overall scale remains the same).
         if with_modswitch=False, scale-up by the default pt_scale.
     if op_scale_up is a number, scale-up by that number.
+    if target_output_scale is a number, the op scales up by the factor that brings the output's pt_scale to it
+    across the mod switch, which it needs. Each of its constants_sharing_target constants then loses
+    log2(input scale / target) / constants_sharing_target bits, and more than MAX_TARGET_PRECISION_LOSS_BITS warns.
 
     """
+    if target_output_scale is not None and not with_modswitch:
+        raise ValueError(f"target_output_scale={target_output_scale} needs with_modswitch=True: without a mod switch "
+                         f"a target only sets the constant's scale, which pt_scale does.")
     if not with_modswitch:
         if op_scale_up is None:
             op_scale_up = hom_params.pt_scale
-        return input.make_copy(pt_scale=input.pt_scale * op_scale_up)
+        res = input.make_copy(pt_scale=input.pt_scale * op_scale_up)
+    else:
+        drop_config = _get_config_for_row_or_col(
+            hom_params.mod_chain, input.active_rows, input.active_cols, rows_budget=rows_budget
+        )
+        if op_scale_up is None:
+            op_scale_up = drop_config[2]
+        res = input.make_copy(pt_scale=input.pt_scale * op_scale_up)
+        res = apply_drop_config(hom_params.mod_chain, res, drop_config)
 
-    drop_config = _get_config_for_row_or_col(
-        hom_params.mod_chain, input.active_rows, input.active_cols, rows_budget=rows_budget
-    )
-    if op_scale_up is None:
-        op_scale_up = drop_config[2]
-    res = input.make_copy(pt_scale=input.pt_scale * op_scale_up)
+    if target_output_scale is None:
+        return res
+    loss_bits = math.log2(Decimal(input.pt_scale) / Decimal(target_output_scale)) / constants_sharing_target
+    if loss_bits > MAX_TARGET_PRECISION_LOSS_BITS:
+        warnings.warn(f"target_output_scale={target_output_scale} costs each of the op's constants "
+                      f"{loss_bits:.1f} bits of precision")
+    # a Decimal: an int above 2^53 is rounded when the trace is written
+    return res.make_copy(pt_scale=Decimal(target_output_scale))
 
-    return apply_drop_config(hom_params.mod_chain, res, drop_config)
 
-def infer_modswitch_by_num_levels(hom_params: 'HomParams', input: HomValue, num_levels: int, rows_budget: Sequence[int]) -> HomValue:
-    """Drop multiple rows/cols according to the `num_levels` param."""
-    for _ in range(num_levels):
-        input = infer_optional_modswitch(hom_params, input, True, rows_budget, op_scale_up=None)
+def infer_constant_mul_modswitch(op, hom_params: 'HomParams', input: HomValue, with_modswitch: bool, rows_budget: Sequence[int] | None = None, constants_sharing_target: int = 1) -> HomValue:
+    """infer_optional_modswitch for an op scaled up by op.pt_scale, which needs with_modswitch=False, or by
+    op.target_output_scale, which sets op.pt_scale to the factor it resolves to."""
+    if op.target_output_scale is None:
+        if op.pt_scale is not None and with_modswitch:
+            raise ValueError(f"pt_scale={op.pt_scale} needs with_modswitch=False: with a mod switch, set the "
+                             f"output's scale with target_output_scale.")
+        return infer_optional_modswitch(hom_params, input, with_modswitch, rows_budget, op.pt_scale)
+    output = infer_optional_modswitch(hom_params, input, with_modswitch, rows_budget, None,
+                                      op.target_output_scale, constants_sharing_target)
+    dropped_prime = _get_config_for_row_or_col(
+        hom_params.mod_chain, input.active_rows, input.active_cols, rows_budget=rows_budget)[2]
+    op.pt_scale = Decimal(op.target_output_scale) * dropped_prime / Decimal(input.pt_scale)
+    return output
+
+def infer_modswitch_by_num_levels(hom_params: 'HomParams', input: HomValue, num_levels: int, rows_budget: Sequence[int], target_output_scale: int | None = None, constants_sharing_target: int = 1) -> HomValue:
+    """Drop multiple rows/cols according to the `num_levels` param. If target_output_scale is a number, the
+    output's pt_scale is it, which needs num_levels >= 1. constants_sharing_target is the number of the op's constants
+    that share the target's factor."""
+    if target_output_scale is not None and num_levels < 1:
+        raise ValueError(f"target_output_scale={target_output_scale} was given, but the op consumes no level here: "
+                         f"it multiplies by no constant whose scale could set the output's.")
+    for level in range(num_levels):
+        input = infer_optional_modswitch(
+            hom_params, input, True, rows_budget, op_scale_up=None,
+            target_output_scale=target_output_scale if level == num_levels - 1 else None,
+            constants_sharing_target=constants_sharing_target,
+        )
     return input
 
 def _get_relative_new_indices(active_rows, target_rows):
@@ -254,8 +299,9 @@ def infer_adjust_levels_and_scale(shaped_output: HomValue, input_2: HomValue) ->
     return shaped_output.make_copy(active_rows=lower.active_rows, active_cols=lower.active_cols,
                                    pt_scale=lower.pt_scale)
 
-def init_levels_after_bootstrap(input, hom_params):
-    """Initialize the active rows and cols for a fresh ciphertext."""
+def infer_bootstrap(input, hom_params, target_output_scale=None):
+    """The output of a bootstrap: a fresh ciphertext's active rows and cols, at the input's pt_scale, or at
+    target_output_scale if it is a number."""
     mod_chain = hom_params.mod_chain
     rows = copy.deepcopy(mod_chain.section_rows["pipeline"])
     if hom_params.slim_boot:
@@ -263,5 +309,6 @@ def init_levels_after_bootstrap(input, hom_params):
     rows += mod_chain.section_rows["boot_base"]
     return input.make_copy(
         active_rows=mod_chain.full_active_rows[rows].tolist(),
-        active_cols=mod_chain.full_active_cols[rows].tolist()
+        active_cols=mod_chain.full_active_cols[rows].tolist(),
+        pt_scale=input.pt_scale if target_output_scale is None else Decimal(target_output_scale),
     )

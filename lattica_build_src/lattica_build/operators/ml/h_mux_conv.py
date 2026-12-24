@@ -12,7 +12,7 @@ import torch
 from lattica_build.base_classes.hom_value import HomValue, to_neg_axis
 from lattica_build.operators.ml.h_conv import HomConvBase
 from lattica_build.operators.slots.ring_utils import repeat_axis
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import infer_constant_mul_modswitch
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
@@ -122,6 +122,8 @@ class HomMuxConv(HomConvBase):
     gap its stride opens, its channels in the skipped columns, which takes far fewer
     rotations; the convs after it take its row_gap. Needs a square stride and
     C_out = stride * C_in.
+    target_output_scale: optional plaintext scale of the output: the weight is scaled up
+    so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.MuxConv
@@ -133,11 +135,15 @@ class HomMuxConv(HomConvBase):
                  with_modswitch: bool = True,
                  bias: bool = False,
                  row_gap: int = 1,
-                 keep_gap: bool = False) -> None:
+                 keep_gap: bool = False,
+                 target_output_scale: Optional[int] = None) -> None:
         super().__init__()
         self.kernel_shape = tuple(kernel_shape)
         self._set_geometry(self.kernel_shape[2:], stride, padding, dilation, image_hw)
         self.with_modswitch = with_modswitch
+        self.target_output_scale = target_output_scale
+        # set from target_output_scale when the levels are traced
+        self.pt_scale = None
         self.bias = bias
         self.row_gap = row_gap
         self.keep_gap = keep_gap
@@ -159,8 +165,7 @@ class HomMuxConv(HomConvBase):
         return _infer_mux_output(input, input_layout.period, output_layout.period, internal_n)
 
     def infer_output_level_and_scale(self, input: HomValue, hom_params=None, **kwargs) -> HomValue:
-        return infer_optional_modswitch(hom_params, input, with_modswitch=self.with_modswitch,
-                                        rows_budget=None, op_scale_up=None)
+        return infer_constant_mul_modswitch(self, hom_params, input, with_modswitch=self.with_modswitch)
 
     def set_data(self, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, **kwargs) -> "HomMuxConv":
         self._validate_parameters(weight, bias)
@@ -199,9 +204,10 @@ class HomMuxConvBnFused(HomMuxConv):
                  dilation: Union[int, Tuple[int, int]] = (1, 1),
                  with_modswitch: bool = True,
                  row_gap: int = 1,
-                 keep_gap: bool = False) -> None:
+                 keep_gap: bool = False,
+                 target_output_scale: Optional[int] = None) -> None:
         super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias=True,
-                         row_gap=row_gap, keep_gap=keep_gap)
+                         row_gap=row_gap, keep_gap=keep_gap, target_output_scale=target_output_scale)
 
     def set_data(self, weight, bias, mean, var, gamma, beta, eps: float = 1e-5,
                  delta: float = 1.0, **kwargs) -> "HomMuxConvBnFused":

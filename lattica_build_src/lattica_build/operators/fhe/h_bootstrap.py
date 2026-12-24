@@ -4,7 +4,7 @@ from typing import Optional
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.params.level_and_scale_tracing import init_levels_after_bootstrap
+from lattica_build.params.level_and_scale_tracing import infer_bootstrap
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 class Bootstrap(HomOp):
@@ -30,11 +30,4 @@ class Bootstrap(HomOp):
         **kwargs,
     ) -> HomValue:
         """Reset active rows/cols and optionally override the output pt-scale."""
-        res = init_levels_after_bootstrap(input, hom_params)
-        return res.make_copy(
-            pt_scale=(
-                input.pt_scale
-                if self.target_output_scale is None
-                else self.target_output_scale
-            )
-        )
+        return infer_bootstrap(input, hom_params, self.target_output_scale)

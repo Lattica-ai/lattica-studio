@@ -26,6 +26,8 @@ class HomPolyThreshold(HomPolyEvalBase):
         tol: Coefficient trimming / fitting tolerance.
         plot: Whether to render approximation diagnostics.
         rows_budget: Optional allowed modulus rows for internal modswitch.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            are scaled so that the output lands on it.
     """
 
     def __init__(
@@ -40,6 +42,7 @@ class HomPolyThreshold(HomPolyEvalBase):
         tol: float = 1e-5,
         plot: bool = False,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         if variant == "sigmoid":
             if sharpness is None:
@@ -72,4 +75,4 @@ class HomPolyThreshold(HomPolyEvalBase):
             )
         else:
             raise ValueError(f"Unknown variant: {variant}")
-        super().__init__(coefs=coefs, tol=tol, rows_budget=rows_budget)
+        super().__init__(coefs=coefs, tol=tol, rows_budget=rows_budget, target_output_scale=target_output_scale)

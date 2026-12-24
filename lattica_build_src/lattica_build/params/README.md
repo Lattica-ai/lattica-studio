@@ -104,7 +104,8 @@ unsupported precision values will fail at build time. A row holds at most 62 bit
 Many ops expose:
 - `with_modswitch`,
 - `rows_budget`,
-- and sometimes an op-level scale-up knob (often named `pt_scale`).
+- and sometimes an op-level scale-up knob (often named `pt_scale`),
+- and, on the ops that scale up a constant, `target_output_scale`.
 
 How to think about them:
 
@@ -140,8 +141,33 @@ Some ops multiply by constants, and scaling behavior depends on how constants ar
 Packed constants are always scaled.
 For non-packed constants, scale-up is applied when constants are non-integer.
 
-When an op-level `pt_scale` is provided, it gives you manual control over local scale-up.
-Use this to correct or align scales across branches, but avoid values that are too small, or precision can degrade.
+An op-level `pt_scale` (`mul_scale` on `HomLinear`) sets the constant's scale-up, on `HomConstMul`, `HomMatMul` and
+`HomLinear` with `with_modswitch=False` only: the output's scale is then the input's times `pt_scale`. With a mod
+switch the output would land at that product divided by the dropped prime, which the build picks, so the op takes
+`target_output_scale` instead. Avoid values that are too small, or precision can degrade.
+
+### `target_output_scale`
+
+Every op that scales up a constant also takes `target_output_scale`: the `pt_scale` its output should have.
+The op then picks the constant's scale-up itself, `target_output_scale` × dropped primes ÷ input `pt_scale`,
+and consumes the same levels as without it.
+
+`Bootstrap` and `HomRingSwitch` take it too: their output is refreshed at that scale.
+
+The build raises `ValueError` when:
+- an op gets `target_output_scale` with `with_modswitch=False`: without a mod switch a target only sets the
+  constant's scale, which `pt_scale` does,
+- the op multiplies by no constant: a polynomial of degree 0, a `HomRunningSum` along another axis than the slot
+  axis, a `HomExpand` or `HomRunningSum` with no stage.
+
+It warns when the target puts each of the op's constants more than 10 bits (`MAX_TARGET_PRECISION_LOSS_BITS`) below
+its scale without a target: the constant's rounding error grows by the same factor. A constant takes the n-th root of
+the target's factor when n constants share it: the `stages_per_level` × levels masks of `HomExpand` and
+`HomRunningSum`, the two plaintexts of a `HomMatMul` whose implementation kind is `'masks'`, and one constant
+elsewhere (a polynomial's coefficients take all of it).
+
+A target below the input's `pt_scale` also lowers the output's precision, whatever the constant's scale: the same
+noise weighs more at a smaller scale.
 
 ### `with_modswitch=True` and net scale preservation
 

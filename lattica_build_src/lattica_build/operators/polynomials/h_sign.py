@@ -26,6 +26,8 @@ class HomSign(HomOp):
         tol: Tolerance passed to polynomial evaluation stages.
         rows_budget: Optional allowed modulus rows for internal modswitch
             inference.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            of the last polynomial stage are scaled so that the output lands on it.
     """
 
     def __init__(
@@ -37,6 +39,7 @@ class HomSign(HomOp):
         right: float = 1.0,
         tol: float = 1e-8,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
         coefs = sign_minimax(
@@ -53,6 +56,7 @@ class HomSign(HomOp):
                 right=right if i == 0 else 1,
                 tol=tol,
                 rows_budget=rows_budget,
+                target_output_scale=target_output_scale if i == len(coefs) - 1 else None,
             )
             for i, coef in enumerate(coefs)
         )

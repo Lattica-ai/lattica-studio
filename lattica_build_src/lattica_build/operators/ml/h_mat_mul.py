@@ -7,7 +7,7 @@ import torch
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue, TensorShape
 from lattica_build.operators.ml.h_mux_conv import next_pow2
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import infer_constant_mul_modswitch
 
 from lattica_build.params.shape_tracing import infer_broadcast_output_shape, infer_remove_axis_output_shape, \
     infer_constant_packing_n_slots, to_pos_axis, to_neg_axis
@@ -26,7 +26,10 @@ class HomMatMul(HomOp):
             `mul_axis` matches the input `n_axis`.
         with_modswitch: Whether to apply optional post-op modswitch.
         rows_budget: Optional allowed modulus rows for modswitch inference.
-        pt_scale: Optional plaintext scale-up used during inference.
+        pt_scale: Optional plaintext scale-up used during inference, only without
+            a mod switch.
+        target_output_scale: Optional plaintext scale of the output, only with a
+            mod switch: the multiplicand is scaled up so that the output lands on it.
         max_rotation_keys: Optional cap on the rotation keys the backend
             implementation may use. A tighter budget buys the keys back with
             more rotation stages.
@@ -43,6 +46,7 @@ class HomMatMul(HomOp):
         rows_budget: Sequence[int] | None = None,
         pt_scale: int = None,
         max_rotation_keys: int | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
         self.dims = dims
@@ -52,6 +56,7 @@ class HomMatMul(HomOp):
         self.rows_budget = rows_budget
         self.pt_scale = pt_scale
         self.max_rotation_keys = max_rotation_keys
+        self.target_output_scale = target_output_scale
 
     @staticmethod
     def _choose_matmul_new_n_axis(
@@ -120,6 +125,8 @@ class HomMatMul(HomOp):
     def infer_output_shape(self, input: HomValue, internal_n=None, **kwargs) -> HomValue:
         """Infer output shape after broadcast and `mul_axis` elimination."""
         after_mul = infer_broadcast_output_shape(input, dims=self.dims)
+        # The implementation kind, chosen when mul_axis is the input's n-axis: infer_output_level_and_scale reads it
+        self._impl_kind = None
 
         if input.n_axis is None:
             return infer_remove_axis_output_shape(after_mul, self.mul_axis)
@@ -130,14 +137,14 @@ class HomMatMul(HomOp):
             chosen_axis = n_axis
             n_slots = infer_constant_packing_n_slots(input, self.dims, internal_n)
         else:
-            chosen_axis, impl_kind = self._choose_matmul_new_n_axis(
+            chosen_axis, self._impl_kind = self._choose_matmul_new_n_axis(
                 input.tensor_shape, self.dims, mul_axis, self.new_n_axis)
             chosen_axis = to_pos_axis(chosen_axis, after_mul.tensor_shape)
             n_slots = input.n_slots
             if internal_n is not None:
                 output_size = after_mul.tensor_shape[chosen_axis]
                 n_slots = (min(internal_n, next_pow2(output_size))
-                           if impl_kind == 'diags' else internal_n)
+                           if self._impl_kind == 'diags' else internal_n)
         return after_mul.make_copy(
             tensor_shape=after_mul.tensor_shape[:mul_axis] + after_mul.tensor_shape[mul_axis + 1:],
             n_axis=chosen_axis - (1 if mul_axis < chosen_axis else 0),
@@ -151,12 +158,10 @@ class HomMatMul(HomOp):
         **kwargs,
     ) -> HomValue:
         """Infer optional modswitch and scale-up policy for matmul."""
-        return infer_optional_modswitch(
-            hom_params,
-            input,
-            with_modswitch=self.with_modswitch,
-            rows_budget=self.rows_budget,
-            op_scale_up=self.pt_scale,
+        return infer_constant_mul_modswitch(
+            self, hom_params, input, with_modswitch=self.with_modswitch, rows_budget=self.rows_budget,
+            # The masks implementation encodes two plaintexts, each at the square root of the scale-up
+            constants_sharing_target=2 if self._impl_kind == 'masks' else 1,
         )
 
     def forward_clear(self, input):

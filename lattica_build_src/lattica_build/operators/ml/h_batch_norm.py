@@ -4,6 +4,7 @@ from typing import Union
 
 import torch
 
+from lattica_build.base_classes.hom_value import TensorShape
 from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
@@ -16,13 +17,15 @@ class HomBatchNorm(SequentialHomOp):
     `scale = gamma / sqrt(var + eps)` and `bias = beta - mean * scale`.
 
     Args:
-        This composite op has no constructor parameters; data is provided by
-        `set_data`.
+        dims: Shape the per-channel constants are stored in, broadcast with the
+            input: `(C, 1)` for an input of shape `[C, H * W]`.
+        target_output_scale: Optional plaintext scale of the output: `scale` is
+            scaled up so that the output lands on it.
     """
 
-    def __init__(self) -> None:
-        self.h_scale = HomConstMul()  # TODO need to set dims
-        self.h_bias = HomConstAdd()  # TODO need to set dims
+    def __init__(self, dims: TensorShape, target_output_scale: int | None = None) -> None:
+        self.h_scale = HomConstMul(dims, target_output_scale=target_output_scale)
+        self.h_bias = HomConstAdd(dims)
 
         super().__init__(self.h_scale, self.h_bias)
 
@@ -36,8 +39,8 @@ class HomBatchNorm(SequentialHomOp):
     ) -> "HomBatchNorm":
         """Set BatchNorm statistics and derive affine constants.
 
-        `gamma`/`beta` default to ones/zeros when omitted. Parameters are stored
-        as `(-1, 1, 1)` for channel-first broadcast usage.
+        `gamma`/`beta` default to ones/zeros when omitted. The constants are
+        stored in the shape `dims`.
 
         Args:
             mean: BatchNorm running mean shaped `[C]`.
@@ -57,6 +60,6 @@ class HomBatchNorm(SequentialHomOp):
 
         scale = gamma / (var + eps) ** 0.5
         bias = beta - mean * scale
-        self.h_scale.set_data(scale.view(-1, 1, 1))
-        self.h_bias.set_data(bias.view(-1, 1, 1))
+        self.h_scale.set_data(scale.reshape(self.h_scale.dims))
+        self.h_bias.set_data(bias.reshape(self.h_bias.dims))
         return self
