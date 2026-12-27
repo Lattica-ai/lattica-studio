@@ -25,14 +25,11 @@ from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.client_ops import Clamp, Softmax
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
-from lattica_build.operators.fhe.h_fused_bootstrap import HomFusedBootstrap
-from lattica_build.operators.fhe.h_fused_slots_to_coefs import HomFusedSlotsToCoefs
 from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.ml.h_mux_conv import HomMuxConv
-from lattica_build.operators.ml.h_nj_conv import HomNjConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.shape.h_reshape import HomReshape
@@ -54,13 +51,12 @@ _BUILD_LEAVES = {cls.OP_TYPE: cls for cls in (
     Bootstrap, HomModSwitch, HomRingSwitch, HomConv, HomMatMul, HomPolyEvalBase, HomPolyEvalElementwise,
     HomReshape, HomSlice, HomSqueeze, HomUnsqueeze, HomExpand, HomRotateSum,
     HomRunningSum, HomSumSlots, HomConj, HomAddConj, HomMuxConv, HomRotateSumElementwise,
-    HomCombineRealImag, HomSplitRealImag, HomFusedBootstrap, HomFusedSlotsToCoefs, HomNjConv, HomPeriodicExtend,
+    HomCombineRealImag, HomSplitRealImag, HomPeriodicExtend,
 )}
 
 
 @lru_cache(maxsize=None)
-def _constructor(op_type: int) -> tuple[type[HomOp], tuple[str, ...]]:
-    cls = _BUILD_LEAVES[op_type]
+def _constructor(cls: type[HomOp]) -> tuple[type[HomOp], tuple[str, ...]]:
     names = tuple(name for name, parameter in inspect.signature(cls).parameters.items()
                   if parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY))
     return cls, names
@@ -69,7 +65,8 @@ def _constructor(op_type: int) -> tuple[type[HomOp], tuple[str, ...]]:
 def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
                       resolve_data: Callable[[tuple[int, ...]], Any],
                       path: tuple[int, ...] = (),
-                      input_values: Sequence[dict[str, Any]] | None = None) -> torch.Tensor:
+                      input_values: Sequence[dict[str, Any]] | None = None, *,
+                      extra_leaves: Mapping[int, type[HomOp]] | None = None) -> torch.Tensor:
     """Evaluate a traced section with build operators, borrowing leaf weights.
 
     ``path`` consists of child indices, allowing callers to resolve the same leaf
@@ -79,12 +76,15 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
     ``input_values`` are the traced values of ``inputs`` (serialized HomValues), by
     default the section root's. Each slot operator gets the traced value of its first input and
     its ring size (``op.input_value``, ``op.internal_n``). The result of every section, the root
-    and each child, is checked against its traced shape.
+    and each child, is checked against its traced shape. Extra leaves are scoped to this execution and cannot
+    replace an existing operator.
     """
     if input_values is None:
         input_values = graph.get('input_values')
     if graph['op'] is not None:
-        cls, names = _constructor(graph['op'])
+        op_type = graph['op']
+        leaves = _BUILD_LEAVES if extra_leaves is None or op_type in _BUILD_LEAVES else extra_leaves
+        cls, names = _constructor(leaves[op_type])
         attrs = graph['op_attrs']
         kwargs = {name: attrs[name] for name in names if name in attrs}
         if cls is HomSlice:
@@ -110,7 +110,8 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
     for index, child in enumerate(graph['child_ops']):
         values = [env[name] for name in child['inputs']]
         traced = [values_env[name] for name in child['inputs']] if values_env is not None else None
-        env[child['output']['id']] = run_clear_section(child, values, resolve_data, (*path, index), traced)
+        env[child['output']['id']] = run_clear_section(
+            child, values, resolve_data, (*path, index), traced, extra_leaves=extra_leaves)
         if values_env is not None:
             values_env[child['output']['id']] = child['output']
         del values, traced
@@ -133,7 +134,8 @@ def _check_shape(result: torch.Tensor, traced: Mapping[str, Any] | None, path: t
 
 
 def run_clear_graph(graph: Mapping[str, Any], primary: torch.Tensor, custom: Mapping[str, torch.Tensor],
-                    resolve_data: Callable[[PipeSec, tuple[int, ...]], Any]) -> torch.Tensor:
+                    resolve_data: Callable[[PipeSec, tuple[int, ...]], Any], *,
+                    extra_leaves: Mapping[int, type[HomOp]] | None = None) -> torch.Tensor:
     """Evaluate the traced sections of a pipeline (its serialized ``pipeline_sections``) on clear tensors.
 
     ``resolve_data(section, path)`` returns the data of the leaf at ``path`` (child indices, as in
@@ -152,7 +154,8 @@ def run_clear_graph(graph: Mapping[str, Any], primary: torch.Tensor, custom: Map
                     raise ValueError(f"Clear input '{names[0]}' after preprocessing "
                                      f"has shape {tuple(result.shape)}; expected {shape}.")
                 inputs.extend(custom[name] for name in names[1:])
-            result = run_clear_section(graph[section], inputs, lambda path, s=section: resolve_data(s, path))
+            result = run_clear_section(graph[section], inputs, lambda path, s=section: resolve_data(s, path),
+                                       extra_leaves=extra_leaves if section == PipeSec.HOM else None)
             if section == PipeSec.HOM:
                 output = graph[section].get('output') or graph[section]['body_output']
                 if not output['is_complex']:

@@ -20,6 +20,8 @@ class HomPolyEval(HomPolyEvalBase):
         tol: coefficients with magnitude less than tol are zeroed.
         plot: Whether to render approximation diagnostics.
         rows_budget: Optional allowed modulus rows for internal modswitch.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            are scaled so that the output lands on it.
     """
 
     def __init__(
@@ -31,6 +33,7 @@ class HomPolyEval(HomPolyEvalBase):
         tol: float = 1e-8,
         plot: bool = False,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         coefs = get_cheb_coefs(
             func=func,
@@ -46,4 +49,5 @@ class HomPolyEval(HomPolyEvalBase):
             right=right,
             tol=tol,
             rows_budget=rows_budget,
+            target_output_scale=target_output_scale,
         )

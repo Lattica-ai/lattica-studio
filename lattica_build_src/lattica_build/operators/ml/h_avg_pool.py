@@ -15,6 +15,8 @@ class HomAvgPool(HomConv):
         kernel_size: Spatial window size for averaging.
         stride: Step between pooling windows.
         dilation: Dilation applied to the averaging kernel.
+        target_output_scale: Optional plaintext scale of the output: the averaging
+            kernel is scaled up so that the output lands on it.
     """
 
     def __init__(
@@ -23,6 +25,7 @@ class HomAvgPool(HomConv):
         kernel_size: int | Tuple[int, int],
         stride: int | Tuple[int, int],
         dilation: Optional[int | Tuple[int, int]] = (1, 1),
+        target_output_scale: Optional[int] = None,
     ):
         super().__init__(
             in_channels=channels,
@@ -32,6 +35,7 @@ class HomAvgPool(HomConv):
             padding=0,
             groups=channels,
             dilation=dilation,
+            target_output_scale=target_output_scale,
         )
 
         avg_kernel = torch.ones(self.kernel_shape) / (

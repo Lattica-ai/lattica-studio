@@ -121,6 +121,8 @@ class HomMuxConv(HomSlotConv):
     gap its stride opens, its channels in the skipped columns, which takes far fewer
     rotations; the convs after it take its row_gap. Needs a square stride and
     C_out = stride * C_in.
+    target_output_scale: optional plaintext scale of the output.
+    groups: number of independent groups of input and output channels.
     """
 
     OP_TYPE = HomOpType.MuxConv
@@ -133,8 +135,10 @@ class HomMuxConv(HomSlotConv):
                  bias: bool = False,
                  row_gap: int = 1,
                  keep_gap: bool = False,
+                 target_output_scale: Optional[int] = None,
                  groups: int = 1) -> None:
-        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups)
+        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups,
+                         target_output_scale)
         self.row_gap = row_gap
         self.keep_gap = keep_gap
         if keep_gap and self.stride[0] != self.stride[1]:
@@ -177,9 +181,11 @@ class HomMuxConvBnFused(HomMuxConv):
                  with_modswitch: bool = True,
                  row_gap: int = 1,
                  keep_gap: bool = False,
+                 target_output_scale: Optional[int] = None,
                  groups: int = 1) -> None:
         super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias=True,
-                         row_gap=row_gap, keep_gap=keep_gap, groups=groups)
+                         row_gap=row_gap, keep_gap=keep_gap, groups=groups,
+                         target_output_scale=target_output_scale)
 
     def set_data(self, weight, bias, mean, var, gamma, beta, eps: float = 1e-5,
                  delta: float = 1.0, **kwargs) -> "HomMuxConvBnFused":
