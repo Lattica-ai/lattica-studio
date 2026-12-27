@@ -20,11 +20,13 @@ def _params(**changes):
     return HomParams(**(options | changes))
 
 
-@pytest.mark.parametrize("split_profile", [False, True])
-def test_chain_and_round_trip(split_profile):
-    params = _params(boot_stc_primes=2 if split_profile else None)
+@pytest.mark.parametrize("stc_primes, levels", [(3, 5), (None, 5), (None, 6), (2, 6)])
+def test_chain_and_round_trip(stc_primes, levels):
+    split_profile = stc_primes != 3
+    grid = ((60, 30),) * 3 if levels == 6 else ((60, 30), (60, 30), (30,))
+    params = _params(boot_stc_primes=stc_primes, full_q_list_precision=grid)
     pipeline = HomomorphicPipeline(
-        hom=SequentialHomOp(Bootstrap(), *[HomConstMul((1,)) for _ in range(5)],
+        hom=SequentialHomOp(Bootstrap(), *[HomConstMul((1,)) for _ in range(levels)],
                             HomSumSlots(nb_cols=4096), Bootstrap()),
         input_shape=(16384,))
     pipeline.serialize(params)
@@ -37,6 +39,8 @@ def test_chain_and_round_trip(split_profile):
         assert boot.cts_q_list_precision == ((62, 31),)
         assert boot.stc_q_list_precision == ((52, 26),)
         assert (boot.q_base_precision, boot.eval_mod_scale) == (57, 39)
+        assert len(boot.eval_mod_q_list_precision) == 6
+        assert boot.stc_primes == 2
     for slots in (4096, 8192, 16384):
         split = boot.dft_split(slots)
         assert sum(split) == slots.bit_length() - 1
@@ -46,16 +50,16 @@ def test_chain_and_round_trip(split_profile):
     chain = ModulusChain(loaded)
     assert chain.factors_per_row == params.mod_chain.factors_per_row
     assert chain.get_init_rows(loaded) == chain.section_rows["boot_base"]
-    assert sum(len(chain.factors_per_row[r]) for r in chain.section_rows["pipeline"]) == 5
-    # The LCR key uses all of Q and the first two special primes.
-    end = chain.section_rows["special_primes"][1] + 1
+    assert sum(len(chain.factors_per_row[r]) for r in chain.section_rows["pipeline"]) == levels
+    # Check the largest full-Q rotation basis, including the LCR primes.
+    end = chain.section_rows["special_primes"][2 if split_profile else 1] + 1
     assert math.prod(p for row in chain.factors_per_row[:end] for p in row) <= 2**836
 
 
 @pytest.mark.parametrize("changes, message", [
-    ({"full_q_list_precision": ((60, 30),) * 3}, "836"),
-    ({"boot_stc_primes": 2, "pt_scale": 2**31}, "five 30-bit"),
-    ({"boot_stc_primes": 2, "full_q_list_precision": ((30,),)}, "five 30-bit"),
+    ({"boot_stc_primes": 3, "full_q_list_precision": ((60, 30),) * 3}, "836"),
+    ({"boot_stc_primes": 2, "pt_scale": 2**31}, "five or six 30-bit"),
+    ({"boot_stc_primes": 2, "full_q_list_precision": ((30,),)}, "five or six 30-bit"),
     ({"sk_hw": 512}, "1024"),
     ({"err_std": 0}, "3.19"),
     ({"n": 65536}, "32768"),

@@ -37,7 +37,7 @@ Main fields you will tune:
 | `low_accuracy_boot` | Opt into the standalone, roughly 10-bit refresh for `n=32768`. Defaults to `False`. |
 | `low_precision_boot` | Bootstrap with `LOW_PRECISION`'s profile rather than `FULL_PRECISION`'s: the profile sets the bootstrap's precision, the slot counts it serves and its chain. Default `False`. |
 | `input_holds_stc_rows` | A fresh ciphertext also holds the bootstrap's StC rows, so the stages before the first bootstrap have those levels too. Default `False`. |
-| `boot_stc_primes` | The number of primes in the bootstrap's StC section. Default `None`: one per DFT level, or, in a pipeline with `HomFusedBootstrap` ops, the primes that put a fused bootstrap's output on q0. A pipeline that uses levels between a fused bootstrap and the next one sets it. |
+| `boot_stc_primes` | The number of primes in the bootstrap's StC section. Default `None` selects two for the standalone 39-bit refresh. Otherwise it uses one per DFT level, or, in a pipeline with `HomFusedBootstrap` ops, the primes that put a fused bootstrap's output on q0. A pipeline that uses levels between a fused bootstrap and the next one sets it. |
 
 Fields populated during serialization:
 - `boot_params`,
@@ -236,7 +236,7 @@ example.
 
 Use the ordinary `Bootstrap()` anywhere in the homomorphic pipeline. Set
 `low_accuracy_boot=True` on `HomParams` for the whole chain. This example
-starts on the base prime and restores five 30-bit levels per refresh.
+starts on the base prime and restores six 30-bit levels per refresh.
 
 ```python
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
@@ -246,27 +246,33 @@ from lattica_build.params.params import HomParams
 params = HomParams(
     n=32768, n_slots=16384, sk_hw=1024, err_std=3.19,
     pt_scale=2**30, num_init_rows=0, low_accuracy_boot=True,
-    full_q_list_precision=((60, 30), (60, 30), (30,)),
+    full_q_list_precision=((60, 30),) * 3,
 )
 pipeline = HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,))
 graph, tensors = pipeline.serialize(params)
 ```
 
 To run operations before the first refresh, choose `num_init_rows` to
-include their rows. The example's three pipeline rows hold two, two and
-one rescale primes respectively. The first CtS factor consumes no prime.
-The remaining CtS factors use 84 nominal bits, EvalMod uses 355 and StC
-uses 78. With the 47-bit base, 150 pipeline bits and two 61-bit special
-primes, the largest key has `log2(QP) ≈ 835.67` for the primes above.
+include their rows. Each row in this example holds two 30-bit primes.
+For five levels, set `full_q_list_precision=((60, 30), (60, 30), (30,))`.
+Both grids at scale `2**30` select the 39-bit EvalMod profile with two StC
+primes. A five-level pipeline can request the previous 47-bit profile
+with `boot_stc_primes=3`. Rebuild saved pipelines, keys and transcripts
+when moving from the experimental two-prime schedule.
+
+The first CtS factor consumes no prime. The two remaining factors share
+62 bits. EvalMod uses 302 nominal bits across six rows and StC uses 52.
+With a 57-bit base, 180 pipeline bits and three 61-bit special primes,
+the maximum full-chain key has `log2(QP) ≈ 835.66`.
 
 Use 4,096, 8,192 or 16,384 slots at the refresh. Real and complex inputs
-are supported. The accuracy target is about `2**-10` absolute error for
+are supported. Typical worst-slot absolute error is around `2**-10` for
 inputs with each component in `[-1, 1]` at scale `2**30`. Larger inputs,
 other scales, accumulated input noise and repeated refreshes can increase
 the error. The sine approximation is particularly sensitive to a nonzero
 mean. Keep the default profile for higher precision.
 
-On integration, the five-level cuPQC profile automatically uses precomputed
+On integration, the cuPQC profile automatically uses precomputed
 tables. Its LCR key request uses the new optional divisor exponent field.
 Update Studio, Toolkit and the native client together, then regenerate
 keys and replay artifacts. Each ciphertext holds at most 16,384 slots.
@@ -279,15 +285,3 @@ primes at full Q. The backend also checks each key with its selected special
 primes. The chain contains a pool of additional primes for use at lower
 levels. Build the client and backend with matching profile support
 and regenerate keys when changing profiles.
-
-### Five-level low-accuracy study
-
-On the study branch, opt into the split transform with
-`boot_stc_primes=2` in the standalone example. Keep
-`low_accuracy_boot=True`, `pt_scale=2**30` and
-`full_q_list_precision=((60, 30), (60, 30), (30,))`.
-The operator is still `Bootstrap()`. It refreshes to five usable levels.
-The split profile targets about 10 bits in the worst slot and can fall
-below that on individual messages. Omit `boot_stc_primes` for the
-original, higher-margin three-prime schedule. Changing the schedule
-requires fresh keys and replay artifacts with a matching Toolkit build.

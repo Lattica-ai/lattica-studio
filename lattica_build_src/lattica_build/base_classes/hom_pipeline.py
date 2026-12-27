@@ -25,7 +25,7 @@ from safetensors.torch import load as safetensors_load, save as safetensors_save
 
 from lattica_build.operators.composite.module_list import ModuleListHomOp
 from lattica_build.operators.composite.sequential import SequentialHomOp
-from lattica_build.params.bootstrapping_params import BootstrappingParams, bootstrap_precision
+from lattica_build.params.bootstrapping_params import LOW_SPLIT_GRIDS, BootstrappingParams, bootstrap_precision
 from lattica_build.params.params import HomParams, DecompositionType, resolve_n_slots
 
 
@@ -366,12 +366,16 @@ class HomomorphicPipeline:
             # the chain serves exactly the slot counts the pipeline bootstraps, which ops on the way may have changed
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
             slot_counts, fused_levels, complex_slots = self._bootstrap_slot_counts(hom_params)
+            stc_primes = hom_params.boot_stc_primes
+            if (hom_params.low_accuracy_boot and stc_primes is None and hom_params.pt_scale == 2**30
+                    and hom_params.full_q_list_precision in LOW_SPLIT_GRIDS):
+                stc_primes = 2
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
                 hom_params.slim_boot, slot_counts, n=hom_params.n,
                 low_accuracy=hom_params.low_accuracy_boot, hybrid=hom_params.decomposition_type == DecompositionType.HYBRID,
                 low_precision=hom_params.low_precision_boot, fused_levels=fused_levels,
                 pipeline_primes=sum(len(row) for row in hom_params.full_q_list_precision),
-                stc_primes=hom_params.boot_stc_primes, complex_slots=complex_slots)
+                stc_primes=stc_primes, complex_slots=complex_slots)
         hom_params.mod_chain = ModulusChain(hom_params)
 
         tensors = {}

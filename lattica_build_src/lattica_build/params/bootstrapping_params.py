@@ -143,6 +143,7 @@ LOW_PRECISION = BootPrecision(eval_mod_scale=31, stc_scale=26, per_n_slots={
 # error below 0.00041 even for constant unit inputs. The split below is for StC.
 # CtS moves one more stage into the first factor alongside the sparse trace,
 # for 64 terms at each packing. The other two factors each consume one prime.
+LOW_SPLIT_GRIDS = (((60, 30), (60, 30), (30,)), ((60, 30),) * 3)
 LOW_ACCURACY_SLOTS = {
     12: SlotCountParams((4, 5, 3), 42, 7, 7, 51),
     13: SlotCountParams((4, 5, 4), 42, 7, 7, 51),
@@ -374,8 +375,13 @@ class BootstrappingParams:
             # level-conserving factor. StC consumes one packed row as well.
             self.eval_mod_scale = 39
             self.cts_q_list_precision = ((62, 31),)
-            self.eval_mod_q_list_precision = ((39,),) * 5 + ((62, 42), (62, 33))
-            self.double_angle_rows = LOW_ACCURACY_ANGLE_ROWS
+            # The fourth cosine product uses the 39-bit factor of row 3.
+            # The doublings drop 35, 20+23, 42 and 26 bits. Drop the factor
+            # of row 5 before releasing row 3 so its index stays valid.
+            # Six EvalMod rows keep three special primes available at full
+            # Q even with six application levels (653 nominal Q bits).
+            self.eval_mod_q_list_precision = ((39,),) * 3 + ((62, 23), (61, 26), (62, 42))
+            self.double_angle_rows = ((4,), (5, 3), (5,), (4,))
         self.q_list_precision = self.cts_q_list_precision +  self.eval_mod_q_list_precision + self.stc_q_list_precision
         # The standalone prefix needs extra precision at q0 before the lift.
         self.q_base_precision = 57 if self.low_split else self.eval_mod_scale
