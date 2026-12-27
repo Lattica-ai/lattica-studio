@@ -45,6 +45,8 @@ class HomParams:
     num_init_rows: int | None = None
     # Bootstrapping: StC first (slim) or last. Slot types come from the pipeline trace.
     slim_boot: bool = False
+    # Use the standalone, roughly 10-bit CtS-first bootstrap at N=32768.
+    low_accuracy_boot: bool = False
     n_slots: int | None = None
     # Bootstrapping: True picks the LOW_PRECISION profile, False FULL_PRECISION. The profile sets the bootstrap's
     # precision and its chain.
@@ -67,6 +69,8 @@ class HomParams:
         return self.boot_params is not None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.low_accuracy_boot, bool):
+            raise ValueError("low_accuracy_boot must be a bool")
         self.boot_params = None
         self.ring_switch_params = None
         # the pipeline rows in the order the pipeline consumes them, set by serialize from the level tracing
@@ -131,6 +135,7 @@ class HomParams:
             "bootstrapping": self.bootstrapping,
             "num_init_rows": self.num_init_rows,
             "slim_boot": self.slim_boot,
+            **({"low_accuracy_boot": True} if self.low_accuracy_boot else {}),
             "n_slots": self.n_slots,
             "low_precision_boot": self.low_precision_boot,
             "input_holds_stc_rows": self.input_holds_stc_rows,
@@ -161,7 +166,7 @@ class HomParams:
             params.boot_params = BootstrappingParams(
                 params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
                 lcr_first_cts=boot_lcr_first_cts, low_precision=params.low_precision_boot, slim_join=boot_slim_join,
-                stc_primes=params.boot_stc_primes)
+                low_accuracy=params.low_accuracy_boot, stc_primes=params.boot_stc_primes)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
         params.consumption_order = consumption_order

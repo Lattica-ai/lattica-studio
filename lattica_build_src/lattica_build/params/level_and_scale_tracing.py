@@ -1,6 +1,7 @@
 """See `params/README.md` for usage details."""
 
 import copy
+import math
 
 import torch
 
@@ -18,6 +19,19 @@ class ModulusChain():
     def __init__(self, hom_params):
         self._set_pipeline_sections(hom_params)
         self.post_init()
+        boot = hom_params.boot_params
+        if boot is not None and boot.low_accuracy:
+            if (hom_params.n != 32768 or hom_params.sk_hw != 1024 or hom_params.err_std != 3.19
+                    or hom_params.decomposition_type != DecompositionType.HYBRID
+                    or not boot.lcr_first_cts or len(self.section_rows["special_primes"]) < 2):
+                raise ValueError("low_accuracy_boot requires N=32768, sk_hw=1024, err_std=3.19 and hybrid LCR keys")
+            # Compare actual primes. Nominal row widths can underestimate the product.
+            # The level-conserving keys use two special primes at full Q.
+            # The backend checks the remaining keys at their individual levels.
+            rows = self.get_all_rows()[:self.section_rows["special_primes"][0] + 2]
+            qp = math.prod(int(p) for row in rows for p in self.factors_per_row[row])
+            if qp > 1 << MAX_LOG_QP_128[hom_params.n]:
+                raise ValueError("low_accuracy_boot exceeds the 836-bit logQP limit. Reduce the pipeline budget.")
         # the absolute rows the level tracing drops, in order (apply_drop_config)
         self.drop_order = []
 

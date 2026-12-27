@@ -237,7 +237,7 @@ def test_chain_holds_the_special_primes_one_digit_can_take(n, bootstrap, q_list,
     and no more than a key of one digit can have within MAX_LOG_QP_128. A BV chain has none."""
     params = HomParams(n=n, full_q_list_precision=q_list, pt_scale=2 ** 30, decomposition_type=decomposition_type)
     if bootstrap:
-        params.boot_params = BootstrappingParams.for_slot_counts(True, False, {2 ** 15}, n=n, hybrid=True)
+        params.boot_params = BootstrappingParams.for_slot_counts(False, {2 ** 15}, n=n, hybrid=True)
     assert len(ModulusChain(params).section_rows["special_primes"]) == expected
 
 
