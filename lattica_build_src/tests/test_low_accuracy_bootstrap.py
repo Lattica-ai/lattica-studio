@@ -34,7 +34,9 @@ def test_chain_and_round_trip():
     for slots in (4096, 8192, 16384):
         split = boot.dft_split(slots)
         assert sum(split) == slots.bit_length() - 1
-        assert (1 << split[-1]) * (16384 // slots) == 32
+        cts = boot.cts_split(slots)
+        assert sum(cts) == sum(split)
+        assert (1 << cts[-1]) * (16384 // slots) == 64
     chain = ModulusChain(loaded)
     assert chain.factors_per_row == params.mod_chain.factors_per_row
     assert chain.get_init_rows(loaded) == chain.section_rows["boot_base"]

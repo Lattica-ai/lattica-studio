@@ -140,9 +140,9 @@ LOW_PRECISION = BootPrecision(eval_mod_scale=31, stc_scale=26, per_n_slots={
 
 
 # A stand-alone CtS-first refresh. Seven bits of headroom keep the sine's cubic
-# error below 0.00041 even for constant unit inputs. The three FFT factors share
-# rotations in reverse order. The first CtS also takes the sparse trace, with
-# 32 terms at each packing. The other two each consume one prime.
+# error below 0.00041 even for constant unit inputs. The split below is for StC.
+# CtS moves one more stage into the first factor alongside the sparse trace,
+# for 64 terms at each packing. The other two factors each consume one prime.
 LOW_ACCURACY_SLOTS = {
     12: SlotCountParams((4, 5, 3), 42, 7, 7, 51),
     13: SlotCountParams((4, 5, 4), 42, 7, 7, 51),
@@ -232,7 +232,7 @@ class BootstrappingParams:
         if not hybrid or dft_levels == 1:
             return params
         for n_slots in slot_counts:
-            split = params.dft_split(n_slots)
+            split = params.cts_split(n_slots)
             trace_rotations = n // (2 * n_slots)
             if len(split) < dft_levels or 2 ** split[-1] * trace_rotations > LCR_MAX_TERMS:
                 return params
@@ -247,8 +247,13 @@ class BootstrappingParams:
                              f"{sorted(2 ** k for k in profile.per_n_slots)}")
         return profile.per_n_slots[log_n_slots]
 
+    def cts_split(self, n_slots: int) -> tuple[int, ...]:
+        """CtS grouping for LCR planning, in reverse execution order."""
+        split = self.dft_split(n_slots)
+        return (4, 4, split[-1] + 1) if self.low_accuracy else split
+
     def dft_split(self, n_slots: int) -> tuple[int, ...]:
-        """The StC split (component sizes, stage 0 first; CtS takes it reversed) of a bootstrap of n_slots slots.
+        """The StC split (component sizes, stage 0 first) of a bootstrap of n_slots slots.
         Its profile's split, which the chain must fit: as many levels and CtS primes as wide (for_slot_counts
         with n_slots among its slot counts does). SLIM: equal parts over all the chain's levels, since its StC runs on
         the input's own primes."""

@@ -266,6 +266,12 @@ other scales, accumulated input noise and repeated refreshes can increase
 the error. The sine approximation is particularly sensitive to a nonzero
 mean. Keep the default profile for higher precision.
 
+On integration, the five-level cuPQC profile automatically uses precomputed
+tables. Its LCR key request uses the new optional divisor exponent field.
+Update Studio, Toolkit and the native client together, then regenerate
+keys and replay artifacts. Each ciphertext holds at most 16,384 slots.
+To refresh 32,768 values, use an input shape of `(2, 16384)`.
+
 Keep `low_precision_boot` and `slim_boot` disabled. The standalone
 profile uses hybrid keys and CtS first. The builder checks the
 actual prime product against the 836-bit limit, including the two special
