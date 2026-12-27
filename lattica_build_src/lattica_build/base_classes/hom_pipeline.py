@@ -25,7 +25,7 @@ from safetensors.torch import load as safetensors_load, save as safetensors_save
 
 from lattica_build.operators.composite.module_list import ModuleListHomOp
 from lattica_build.operators.composite.sequential import SequentialHomOp
-from lattica_build.params.bootstrapping_params import BootstrappingParams
+from lattica_build.params.bootstrapping_params import BootstrappingParams, validate_bootstrap_ring
 from lattica_build.params.params import HomParams, DecompositionType, resolve_n_slots
 
 
@@ -357,10 +357,12 @@ class HomomorphicPipeline:
         needs_boot = ring_switch_input or any(op.OP_TYPE == HomOpType.Bootstrap for op in leaves)
         hom_params.boot_params = None
         if needs_boot:
+            validate_bootstrap_ring(hom_params.n, hom_params.low_accuracy_boot)
             # the chain serves exactly the slot counts the pipeline bootstraps, which ops on the way may have changed
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
                 hom_params.slim_boot, self._bootstrap_slot_counts(hom_params), n=hom_params.n,
+                low_accuracy=hom_params.low_accuracy_boot,
                 special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()))
         hom_params.mod_chain = ModulusChain(hom_params)
 

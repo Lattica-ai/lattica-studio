@@ -144,9 +144,9 @@ def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
     pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
                                    hom=SequentialHomOp(HomRingSwitch(log_n_subring=6), HomPeriodicExtend()),
                                    client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(2, 4))
-    for n in (2**7, 2**8):
-        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=64, num_special_primes=6)
-        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
+    n = 2**16
+    params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=64, num_special_primes=6)
+    torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
 
 
 @pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (True, 0, 0), (True, 0, 6), (False, 0, 8),
@@ -756,7 +756,7 @@ def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
     pipeline = HomomorphicPipeline(
         hom=SequentialHomOp(Bootstrap(), HomCombineRealImag(), Bootstrap(), HomSplitRealImag(), Bootstrap()),
         input_shape=(2, 32), n_axis=-1)
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+    params = HomParams(n=2**16, full_q_list_precision=((60,),) * 4,
                        pt_scale=2**30, num_special_primes=3, n_slots=32)
     artifact = pipeline.serialize(params)
     nodes = json.loads(artifact[0])['pipeline_sections']['hom']['child_ops']

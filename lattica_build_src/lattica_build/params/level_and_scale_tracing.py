@@ -10,6 +10,10 @@ from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
 
+from lattica_build.params.bootstrapping_params import (
+    LOW_ACCURACY_GRID, LOW_ACCURACY_MAX_LOG_QP, LOW_ACCURACY_SPECIAL_BITS,
+)
+from lattica_build.params.params import DecompositionType
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
 
@@ -20,8 +24,22 @@ MAX_TARGET_PRECISION_LOSS_BITS = 10
 class ModulusChain():
 
     def __init__(self, hom_params):
+        boot = hom_params.boot_params
+        if boot is not None and boot.low_accuracy:
+            if tuple(map(tuple, hom_params.full_q_list_precision)) != LOW_ACCURACY_GRID:
+                raise ValueError("low_accuracy_boot requires full_q_list_precision=((52, 26),) * 3")
+            if (hom_params.n != 32768 or hom_params.sk_hw != 1024 or hom_params.err_std != 3.19
+                    or hom_params.decomposition_type != DecompositionType.HYBRID
+                    or not boot.lcr_first_cts or hom_params.num_special_primes != len(LOW_ACCURACY_SPECIAL_BITS)):
+                raise ValueError("low_accuracy_boot requires N=32768, sk_hw=1024, err_std=3.19 and hybrid LCR keys")
         self._set_pipeline_sections(hom_params)
         self.post_init()
+        if boot is not None and boot.low_accuracy:
+            # Compare actual primes. Nominal row widths can underestimate the product.
+            rows = self.get_all_rows()
+            qp = math.prod(int(p) for row in rows for p in self.factors_per_row[row])
+            if qp > 1 << LOW_ACCURACY_MAX_LOG_QP:
+                raise ValueError("low_accuracy_boot exceeds the 836-bit logQP limit.")
         # the absolute rows the level tracing drops, in order (apply_drop_config)
         self.drop_order = []
 
@@ -29,9 +47,9 @@ class ModulusChain():
         boot_params = hom_params.boot_params
         before, after = ([], []) if boot_params is None else boot_params.chain_sections()
         self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
-        self.mod_chain_sections.append(
-            ["special_primes", ((61,),) * hom_params.num_special_primes],
-        )
+        widths = (LOW_ACCURACY_SPECIAL_BITS if getattr(hom_params, "low_accuracy_boot", False)
+                  else (61,) * hom_params.num_special_primes)
+        self.mod_chain_sections.append(["special_primes", tuple((bits,) for bits in widths)])
 
     def post_init(self):
         # Compute rows range for each section.
@@ -302,6 +320,8 @@ def infer_adjust_levels_and_scale(shaped_output: HomValue, input_2: HomValue) ->
 def infer_bootstrap(input, hom_params, target_output_scale=None):
     """The output of a bootstrap: a fresh ciphertext's active rows and cols, at the input's pt_scale, or at
     target_output_scale if it is a number."""
+    if hom_params.boot_params.low_accuracy:
+        hom_params.boot_params.prefix_target(input.pt_scale, sum(map(sum, input.active_cols)) > 1)
     mod_chain = hom_params.mod_chain
     rows = copy.deepcopy(mod_chain.section_rows["pipeline"])
     if hom_params.slim_boot:

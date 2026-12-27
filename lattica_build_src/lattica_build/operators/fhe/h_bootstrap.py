@@ -10,6 +10,11 @@ from lattica_build.serialization.hom_op_pb2 import HomOpType
 class Bootstrap(HomOp):
     """Base bootstrap operator that refreshes ciphertext level budget.
 
+    HomParams.low_accuracy_boot selects the profile for every Bootstrap in the
+    pipeline. False uses logN=16 (~16 bits), True uses logN=15 (~10 bits).
+    The latter accepts scales through 2**32 directly. Larger input scales
+    require a spare rescale prime before the refresh.
+
     Args:
         target_output_scale: Optional output plaintext scale override.
     """

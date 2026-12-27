@@ -94,6 +94,23 @@ LCR_DOUBLE_ANGLE_ROWS = ((5, 6), (5,), (6,))
 LCR_STC_SCALE = 31
 
 
+# The first CtS factor includes the sparse trace, for 64 terms at each packing.
+LOW_ACCURACY_SLOTS = {
+    12: SlotCountParams((4, 4, 4), 59, 7, 7, 43),
+    13: SlotCountParams((4, 4, 5), 59, 7, 7, 43),
+    14: SlotCountParams((4, 4, 6), 59, 7, 7, 43),
+}
+LOW_ACCURACY_GRID = ((52, 26),) * 3
+LOW_ACCURACY_SPECIAL_BITS = (61, 61, 61, 35)
+LOW_ACCURACY_MAX_LOG_QP = 836
+
+
+def validate_bootstrap_ring(n: int, low_accuracy: bool):
+    expected = 2**15 if low_accuracy else 2**16
+    if n != expected:
+        raise ValueError(f"Bootstrap with low_accuracy_boot={low_accuracy} requires N={expected}, got N={n}")
+
+
 class BootstrappingParams:
 
     @staticmethod
@@ -110,13 +127,23 @@ class BootstrappingParams:
 
     @staticmethod
     def get_q_base_precision() -> int:
-        """Size of q0, the ModRaise base modulus: the EvalMod prime size."""
+        """Both profiles use the standard 53-bit base modulus for ModRaise."""
         return BOOT_CONFIGURATION['eval_mod_scale']
-    
+
+    @staticmethod
+    def prefix_target(pt_scale, has_spare_prime: bool):
+        """The low-accuracy input prefix can run directly up to and including 2**32."""
+        if pt_scale <= 2**32:
+            return None
+        if not has_spare_prime:
+            raise ValueError("Bootstrap input scale exceeds 2**32 at the base prime. "
+                             "Leave one rescale prime available or reduce the scale before Bootstrap.")
+        return 2**26
+
     @classmethod
     def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int,
-                        special_bits: int = 0) -> "BootstrappingParams":
-        """The chain for bootstraps of these slot counts (each needs a BOOT_PARAMS_PER_N_SLOTS entry): as
+                        special_bits: int = 0, low_accuracy: bool = False) -> "BootstrappingParams":
+        """The chain for bootstraps of these slot counts (each needs an entry in its profile): as
         many CtS and StC levels as the deepest split, and CtS primes as wide as the widest need.
         A bootstrap with a shallower split skips the levels it does not use.
 
@@ -126,32 +153,38 @@ class BootstrappingParams:
         When every bootstrap can run its first CtS DFT level level-conserving, which consumes no prime, the chain gets
         one CtS prime fewer and lcr_first_cts is set. The pipeline has one chain, so one bootstrap that cannot is
         enough to keep the prime. The conditions are:
-        - the special primes have more than LCR_MIN_SPECIAL_BITS bits in all (special_bits, which is 0 under BV);
+        - the special primes have more bits than the profile threshold in all (special_bits, which is 0 under BV);
         - the chain has at least two DFT levels, so that one CtS prime remains;
         - every slot count's split has all of the chain's DFT levels: a bootstrap with fewer uses only part of a chain
           row, and the level-conserving level's keys are generated on whole rows;
         - every slot count's first CtS level has at most LCR_MAX_TERMS terms: 2**s diagonals for a first CtS factor of
           s stages, times the n / (2 n_slots) rotations of the SubSum trace, where n is the ring dimension."""
         slot_counts = list(slot_counts)
-        entries = [cls._n_slots_entry(n_slots) for n_slots in slot_counts]
+        if low_accuracy:
+            validate_bootstrap_ring(n, low_accuracy)
+            if special_bits != sum(LOW_ACCURACY_SPECIAL_BITS):
+                raise ValueError("low_accuracy_boot requires 218 special-prime bits")
+        entries = [cls._n_slots_entry(n_slots, low_accuracy) for n_slots in slot_counts]
         dft_levels = max(len(entry.dft_split) for entry in entries)
         cts_scale = max(entry.cts_scale for entry in entries)
-        params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale)
-        if special_bits <= LCR_MIN_SPECIAL_BITS or dft_levels == 1:
+        params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, low_accuracy=low_accuracy)
+        if special_bits <= params.lcr_min_special_bits or dft_levels == 1:
             return params
         for n_slots in slot_counts:
             split = params.dft_split(n_slots)
             trace_rotations = n // (2 * n_slots)
             if len(split) < dft_levels or 2 ** split[-1] * trace_rotations > LCR_MAX_TERMS:
                 return params
-        return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True)
+        return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
+                   low_accuracy=low_accuracy)
 
     @staticmethod
-    def _n_slots_entry(n_slots: int) -> SlotCountParams:
+    def _n_slots_entry(n_slots: int, low_accuracy: bool = False) -> SlotCountParams:
         log_n_slots = n_slots.bit_length() - 1
-        if log_n_slots not in BOOT_PARAMS_PER_N_SLOTS:
+        table = LOW_ACCURACY_SLOTS if low_accuracy else BOOT_PARAMS_PER_N_SLOTS
+        if n_slots <= 0 or n_slots != 1 << log_n_slots or log_n_slots not in table:
             raise ValueError(f"no bootstrap parameters for {n_slots} slots")
-        return BOOT_PARAMS_PER_N_SLOTS[log_n_slots]
+        return table[log_n_slots]
 
     def dft_split(self, n_slots: int) -> tuple[int, ...]:
         """The StC split (component sizes, stage 0 first; CtS takes it reversed) of a bootstrap of n_slots slots.
@@ -160,7 +193,7 @@ class BootstrappingParams:
         the input's own primes."""
         n_levels = self.dft_levels
         if not self.slim_boot:
-            entry = self._n_slots_entry(n_slots)
+            entry = self._n_slots_entry(n_slots, self.low_accuracy)
             if len(entry.dft_split) > n_levels or entry.cts_scale > self.cts_scale:
                 # fewer levels than the split would mean far more diagonals per DFT factor, and a CtS prime
                 # narrower than the split needs loses precision
@@ -191,7 +224,7 @@ class BootstrappingParams:
         words."""
         if self.slim_boot:
             return BOOT_CONFIGURATION['log_delta_slim']
-        entry = self._n_slots_entry(n_slots)
+        entry = self._n_slots_entry(n_slots, self.low_accuracy)
         return entry.log_delta if self.double_angle_rows is None else entry.lcr_log_delta
 
     def exit_scale_for(self, n_slots: int) -> int | None:
@@ -200,41 +233,56 @@ class BootstrappingParams:
         its own scale."""
         if self.double_angle_rows is None:
             return None
-        return self._n_slots_entry(n_slots).exit_scale
+        return self._n_slots_entry(n_slots, self.low_accuracy).exit_scale
 
     def __init__(self, slim_boot: bool, dft_levels: int, cts_scale: int,
-                 lcr_first_cts: bool = False) -> None:
+                 lcr_first_cts: bool = False, low_accuracy: bool = False) -> None:
         """real_boot: the slots hold real values, so one EvalMod over the real part does
         (complex slots take two, on the real and imaginary parts); two or more real ciphertexts
         go through in pairs, as the two parts of one complex ciphertext. slim_boot: StC first,
         at the bottom of the chain, then ModRaise, CtS and EvalMod. dft_levels, cts_scale:
         the CtS and StC level count and the CtS prime size; for_slot_counts picks them.
         lcr_first_cts: the first CtS level is level-conserving, so it consumes no prime and the chain has one CtS
-        prime fewer; for_slot_counts picks it."""
+        prime fewer; for_slot_counts picks it. low_accuracy selects the N=32768 profile."""
         for name, value in (("dft_levels", dft_levels), ("cts_scale", cts_scale)):
             if not isinstance(value, int) or value < 1:
                 raise ValueError(
                     f"the bootstrap chain needs {name}, an int >= 1; got {value!r}. A pipeline's serialize sets it "
                     f"(HomParams.to_dict records it); for params built directly, for_slot_counts with the slot counts "
                     f"they bootstrap gives it.")
+        if low_accuracy and (slim_boot or dft_levels != 3 or cts_scale != 59):
+            raise ValueError("low_accuracy_boot requires the three-stage CtS-first profile")
+        self.low_accuracy = low_accuracy
+        self.lcr_min_special_bits = 115 if low_accuracy else LCR_MIN_SPECIAL_BITS
         self.slim_boot = slim_boot
         self.stc_scale = BOOT_CONFIGURATION['stc_scale']
-        self.eval_mod_scale = BOOT_CONFIGURATION['eval_mod_scale']
+        self.eval_mod_scale = 39 if low_accuracy else self.get_q_base_precision()
         self.cts_scale = cts_scale
-        self.n_double_angle = BOOT_CONFIGURATION['n_double_angle']
+        self.n_double_angle = 4 if low_accuracy else BOOT_CONFIGURATION['n_double_angle']
         self.subsum_max_stage_size = BOOT_CONFIGURATION['subsum_max_stage_size']
-        self.baby_giant_ratio = BOOT_CONFIGURATION['baby_giant_ratio']
+        # A narrower baby step reduces rotation key memory at the 32K ring's larger digit count.
+        self.baby_giant_ratio = 3 if low_accuracy else BOOT_CONFIGURATION['baby_giant_ratio']
         self.arcsine_correction = BOOT_CONFIGURATION['n_arcsine_levels'] > 0
 
         self.dft_levels = dft_levels
         self.lcr_first_cts = lcr_first_cts
-        self.n_cosine_levels = BOOT_CONFIGURATION['n_cosine_levels']
+        self.n_cosine_levels = 4 if low_accuracy else BOOT_CONFIGURATION['n_cosine_levels']
         self.n_arcsine_levels = BOOT_CONFIGURATION['n_arcsine_levels']
-        self.cts_q_list_precision = self.get_q_list_precision(self.cts_scale, self.dft_levels - self.lcr_first_cts)
-        # The double-angle words need every slot count's exit scale. A chain's DFT level count is its slot
-        # counts' split length, and only the 4-level splits (2**12 to 2**15 slots, the production ones) have exits:
-        # the chains of the shorter splits keep one EvalMod row per level.
-        if self.lcr_first_cts and not self.slim_boot and all(
+        self.cts_q_list_precision = ((62, 31),) if low_accuracy else self.get_q_list_precision(
+            self.cts_scale, self.dft_levels - self.lcr_first_cts)
+        # Packed double angles need an exit scale at each supported slot count.
+        # All low-accuracy splits have one, as do the four-level standard splits.
+        self.cosine_rescale_rows = None
+        if low_accuracy:
+            # Six FFT stages run on q0 before the lift. The two remaining
+            # CtS rescales share a word, as do the two StC rescales.
+            self.stc_scale = 23
+            # T2 drops one prime from each of the first two words together.
+            # The fourth product leaves 22 bits for the first doubling.
+            self.eval_mod_q_list_precision = ((58, 38), (60, 39), (61, 22), (62, 39), (61, 23))
+            self.cosine_rescale_rows = ((0, 1), (0,), (1,), (2,))
+            self.double_angle_rows = ((3, 2), (3,), (4,), (4,))
+        elif self.lcr_first_cts and not self.slim_boot and all(
                 entry.exit_scale is not None for entry in BOOT_PARAMS_PER_N_SLOTS.values()
                 if len(entry.dft_split) == dft_levels):
             self.stc_scale = LCR_STC_SCALE
@@ -243,7 +291,8 @@ class BootstrappingParams:
         else:
             self.eval_mod_q_list_precision = self.get_q_list_precision(self.eval_mod_scale, self.n_cosine_levels + self.n_double_angle + self.n_arcsine_levels)
             self.double_angle_rows = None
-        self.stc_q_list_precision = self.get_q_list_precision(self.stc_scale, self.dft_levels)
+        self.stc_q_list_precision = ((46, 23),) if low_accuracy else self.get_q_list_precision(
+            self.stc_scale, self.dft_levels)
         self.k = BOOT_CONFIGURATION['k']
         self.sparse_secret_hw = BOOT_CONFIGURATION['sparse_secret_hw']
         self.q_list_precision = self.cts_q_list_precision +  self.eval_mod_q_list_precision + self.stc_q_list_precision
@@ -252,5 +301,5 @@ class BootstrappingParams:
         # The tree evaluates degree d in ceil(log2(d + 1)) levels: n levels fit degree 2^n - 1.
         # The cosine is even (in y = x - 1/(4K), evaluated through z = T_2(y)), so its top degree is 2^n - 2.
         # Degree 2^n - 8 (24 at 5 levels) takes the same levels with fewer ciphertext products.
-        self.cosine_deg = 2 ** self.n_cosine_levels - 8
+        self.cosine_deg = 12 if low_accuracy else 2 ** self.n_cosine_levels - 8
         self.arcsine_deg = 2 ** self.n_arcsine_levels - 1   # 0 without an arcsine

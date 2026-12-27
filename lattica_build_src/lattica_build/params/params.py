@@ -5,7 +5,9 @@ from numbers import Real
 from dataclasses import dataclass
 from typing import Any, Sequence, Tuple, Union
 
-from lattica_build.params.bootstrapping_params import BootstrappingParams
+from lattica_build.params.bootstrapping_params import (
+    BootstrappingParams, LOW_ACCURACY_GRID, LOW_ACCURACY_SPECIAL_BITS, validate_bootstrap_ring,
+)
 
 QListNorm = Tuple[Tuple[int, ...], ...]
 QListInput = Sequence[Sequence[int]]
@@ -34,7 +36,7 @@ def resolve_n_slots(n_slots: int | None, internal_n: int) -> int:
 @dataclass(kw_only=True)
 class HomParams:
     n: int
-    full_q_list_precision: QListNorm
+    full_q_list_precision: QListNorm | None = None
     pt_scale: int
     err_std: float = 3.19
     sk_hw: int = 0
@@ -46,6 +48,8 @@ class HomParams:
     num_init_rows: int | None = None
     # Bootstrapping: StC first (slim) or last. Slot types come from the pipeline trace.
     slim_boot: bool = False
+    # Use the standalone, roughly 10-bit CtS-first bootstrap at N=32768.
+    low_accuracy_boot: bool = False
     n_slots: int | None = None
 
     @property
@@ -57,6 +61,20 @@ class HomParams:
         return self.boot_params is not None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.low_accuracy_boot, bool):
+            raise ValueError("low_accuracy_boot must be a bool")
+        if self.low_accuracy_boot:
+            validate_bootstrap_ring(self.n, True)
+            if self.full_q_list_precision is None:
+                self.full_q_list_precision = LOW_ACCURACY_GRID
+            if self.num_special_primes == 0:
+                self.num_special_primes = len(LOW_ACCURACY_SPECIAL_BITS)
+            if self.num_special_primes != len(LOW_ACCURACY_SPECIAL_BITS):
+                raise ValueError("low_accuracy_boot requires four special primes")
+            if self.sk_hw == 0:
+                self.sk_hw = 1024
+        elif self.full_q_list_precision is None:
+            raise ValueError("full_q_list_precision is required unless low_accuracy_boot=True")
         self.boot_params = None
         self.ring_switch_params = None
         # the pipeline rows in the order the pipeline consumes them, set by serialize from the level tracing
@@ -84,8 +102,9 @@ class HomParams:
                     "num_special_primes must be greater than 0 when using HYBRID decomposition; "
                     f"got {self.num_special_primes}"
                 )
-            self.ghs_keyswtich_scale_precision = (61,) * self.num_special_primes
-            self.g_base_bits = 61 * self.num_special_primes
+            self.ghs_keyswtich_scale_precision = (
+                LOW_ACCURACY_SPECIAL_BITS if self.low_accuracy_boot else (61,) * self.num_special_primes)
+            self.g_base_bits = sum(self.ghs_keyswtich_scale_precision)
         else:
             if not isinstance(self.bv_gadget_bits, int) or self.bv_gadget_bits < 1:
                 raise ValueError(f"bv_gadget_bits must be an int >= 1; got {self.bv_gadget_bits!r}.")
@@ -139,6 +158,7 @@ class HomParams:
             "bootstrapping": self.bootstrapping,
             "num_init_rows": self.num_init_rows,
             "slim_boot": self.slim_boot,
+            **({"low_accuracy_boot": True} if self.low_accuracy_boot else {}),
             "n_slots": self.n_slots,
             "consumption_order": self.consumption_order,
             # the chain BootstrappingParams.for_slot_counts chose, so from_dict rebuilds it
@@ -158,18 +178,25 @@ class HomParams:
         boot_lcr_first_cts = d.pop("boot_lcr_first_cts", False)
         consumption_order = d.pop("consumption_order", None)
 
-        if "g_base_bits" in d:
+        if d.get("low_accuracy_boot", False):
+            if (d.pop("g_base_bits", None) != sum(LOW_ACCURACY_SPECIAL_BITS)
+                    or tuple(d.get("ghs_keyswtich_scale_precision") or ()) != LOW_ACCURACY_SPECIAL_BITS):
+                raise ValueError("Invalid low_accuracy_boot special primes")
+            d["num_special_primes"] = len(LOW_ACCURACY_SPECIAL_BITS)
+        elif "g_base_bits" in d:
             if d["decomposition_type"]==DecompositionType.BV:
                 d["bv_gadget_bits"] = d.pop("g_base_bits")
             else:
                 d["num_special_primes"] = d.pop("g_base_bits") // 61
         d.pop("ghs_keyswtich_scale_precision", None)
 
+        if bootstrapping:
+            validate_bootstrap_ring(d["n"], d.get("low_accuracy_boot", False))
         params = cls(**d)
         if bootstrapping:
             params.boot_params = BootstrappingParams(
                 params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
-                lcr_first_cts=boot_lcr_first_cts)
+                low_accuracy=params.low_accuracy_boot, lcr_first_cts=boot_lcr_first_cts)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
         params.consumption_order = consumption_order
