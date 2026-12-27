@@ -261,9 +261,12 @@ with `boot_stc_primes=3`. Rebuild saved pipelines, keys and transcripts
 when moving from the experimental two-prime schedule.
 
 The first CtS factor consumes no prime. The two remaining factors share
-62 bits. EvalMod uses 302 nominal bits across six rows and StC uses 52.
+62 bits. EvalMod uses 302 nominal bits at six levels and StC uses 52.
 With a 57-bit base, 180 pipeline bits and three 61-bit special primes,
-the maximum full-chain key has `log2(QP) ≈ 835.66`.
+the maximum full-chain key has `log2(QP) ≈ 834.00`.
+
+The six-level schedule packs EvalMod into five rows. Rebuild saved
+pipelines, evaluation keys and replay artifacts after this change.
 
 Use 4,096, 8,192 or 16,384 slots at the refresh. Real and complex inputs
 are supported. Typical worst-slot absolute error is around `2**-10` for

@@ -231,7 +231,8 @@ class BootstrappingParams:
             hosted = profile.base_host_bits is not None
             stc_primes = max(1, fused_levels - pipeline_primes - hosted)
         params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, low_precision=low_precision,
-                     low_accuracy=low_accuracy, slim_join=slim_join, stc_primes=stc_primes)
+                     low_accuracy=low_accuracy, slim_join=slim_join, stc_primes=stc_primes,
+                     pipeline_primes=pipeline_primes)
         if not hybrid or dft_levels == 1:
             return params
         for n_slots in slot_counts:
@@ -240,7 +241,8 @@ class BootstrappingParams:
             if len(split) < dft_levels or 2 ** split[-1] * trace_rotations > LCR_MAX_TERMS:
                 return params
         return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
-                   low_precision=low_precision, low_accuracy=low_accuracy, slim_join=slim_join, stc_primes=stc_primes)
+                   low_precision=low_precision, low_accuracy=low_accuracy, slim_join=slim_join, stc_primes=stc_primes,
+                   pipeline_primes=pipeline_primes)
 
     @staticmethod
     def _n_slots_entry(n_slots: int, profile: BootPrecision) -> SlotCountParams:
@@ -310,7 +312,8 @@ class BootstrappingParams:
 
     def __init__(self, slim_boot: bool, dft_levels: int, cts_scale: int,
                  lcr_first_cts: bool = False, low_precision: bool = False,
-                 slim_join: bool = False, stc_primes: int | None = None, low_accuracy: bool = False) -> None:
+                 slim_join: bool = False, stc_primes: int | None = None, low_accuracy: bool = False,
+                 pipeline_primes: int = 0) -> None:
         """A bootstrap reads its input's slot type: real slots take one EvalMod, over the real part
         (complex slots take two, on the real and imaginary parts); two or more real ciphertexts
         go through in pairs, as the two parts of one complex ciphertext. slim_boot: StC first,
@@ -370,18 +373,24 @@ class BootstrappingParams:
         self.stc_q_list_precision = self.get_q_list_precision(self.stc_scale, self.stc_primes)
         self.k = BOOT_CONFIGURATION['k']
         self.sparse_secret_hw = profile.sparse_secret_hw
+        # None uses the ordinary one-factor-per-level cosine schedule.
+        self.cosine_rescale_rows = None
+        self.short_prefix = self.low_split and pipeline_primes == 6
         if self.low_split:
             # The prefix runs on q0. CtS consumes one packed row after its
             # level-conserving factor. StC consumes one packed row as well.
             self.eval_mod_scale = 39
             self.cts_q_list_precision = ((62, 31),)
-            # The fourth cosine product uses the 39-bit factor of row 3.
-            # The doublings drop 35, 20+23, 42 and 26 bits. Drop the factor
-            # of row 5 before releasing row 3 so its index stays valid.
-            # Six EvalMod rows keep three special primes available at full
-            # Q even with six application levels (653 nominal Q bits).
-            self.eval_mod_q_list_precision = ((39,),) * 3 + ((62, 23), (61, 26), (62, 42))
-            self.double_angle_rows = ((4,), (5, 3), (5,), (4,))
+            if pipeline_primes == 6:
+                # T2 takes one prime from each of the first two words in one
+                # fused rescale. The next two products release those words.
+                # The fourth product leaves 22 bits for the first doubling.
+                self.cosine_rescale_rows = ((0, 1), (0,), (1,), (2,))
+                self.eval_mod_q_list_precision = ((58, 38), (60, 39), (61, 22), (62, 39), (61, 23))
+                self.double_angle_rows = ((3, 2), (3,), (4,), (4,))
+            else:
+                self.eval_mod_q_list_precision = ((39,),) * 3 + ((62, 23), (61, 26), (62, 42))
+                self.double_angle_rows = ((4,), (5, 3), (5,), (4,))
         self.q_list_precision = self.cts_q_list_precision +  self.eval_mod_q_list_precision + self.stc_q_list_precision
         # The standalone prefix needs extra precision at q0 before the lift.
         self.q_base_precision = 57 if self.low_split else self.eval_mod_scale

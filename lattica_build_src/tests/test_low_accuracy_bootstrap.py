@@ -39,7 +39,16 @@ def test_chain_and_round_trip(stc_primes, levels):
         assert boot.cts_q_list_precision == ((62, 31),)
         assert boot.stc_q_list_precision == ((52, 26),)
         assert (boot.q_base_precision, boot.eval_mod_scale) == (57, 39)
-        assert len(boot.eval_mod_q_list_precision) == 6
+        assert len(boot.eval_mod_q_list_precision) == (5 if levels == 6 else 6)
+        if levels == 6:
+            assert boot.cosine_rescale_rows == ((0, 1), (0,), (1,), (2,))
+            remaining = list(map(len, boot.eval_mod_q_list_precision))
+            for group in boot.cosine_rescale_rows + boot.double_angle_rows:
+                for row in group:
+                    remaining[row] -= 1
+            assert remaining == [0] * 5
+        else:
+            assert boot.cosine_rescale_rows is None
         assert boot.stc_primes == 2
     for slots in (4096, 8192, 16384):
         split = boot.dft_split(slots)
