@@ -29,7 +29,7 @@ Main fields you will tune:
 | `full_q_list_precision` | Level-budget blueprint. The low-accuracy profile supplies three rows by default. |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
-| `num_special_primes` | Required for standard `HYBRID`. Defaults to four for the low-accuracy profile. Use `0` for `BV`. |
+| `num_special_primes` | Required for standard `HYBRID`. Selected automatically for the low-accuracy profile. Use `0` for `BV`. |
 | `bv_gadget_bits` | Gadget base bits for `BV`. |
 | `err_std` | Encryption noise standard deviation. |
 | `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
@@ -266,7 +266,7 @@ destination ring when building or loading a pipeline with a refresh.
 | `low_accuracy_boot` | Required `n` | Approximate precision | Application levels after refresh |
 | --- | --- | --- | --- |
 | `False` (default) | `2**16` | 16 bits | Set by `full_q_list_precision` |
-| `True` | `2**15` | 10 bits | Six, packed into three rows |
+| `True` | `2**15` | 10 bits | Set by `full_q_list_precision`, default six |
 
 ```python
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
@@ -281,10 +281,25 @@ pipeline.serialize(params)
 The low-accuracy profile supports 4096, 8192 and 16384 slots at each
 refresh. It selects real or complex processing from the traced input.
 It requires the default CtS-first mode, HYBRID decomposition and
-`err_std=3.19`. It fills in `sk_hw=1024`, four special primes and
-`full_q_list_precision=((52, 26),) * 3` automatically. The 26-bit primes
-determine the rescale budget between refreshes. You can use a different
-plaintext scale, as in the example.
+`err_std=3.19`. It defaults to `sk_hw=1024`.
+
+Both profiles restore all the application rows in `full_q_list_precision`
+after every refresh. The low-accuracy profile defaults to
+`((52, 26),) * 3` for six levels. For eight levels with 30-bit rescale
+primes, use the following configuration.
+
+```python
+params = HomParams(
+    n=2**15, pt_scale=2**30, low_accuracy_boot=True,
+    full_q_list_precision=((60, 30),) * 4,
+)
+```
+
+The low-accuracy builder keeps the application rows as specified. It
+selects the longest prefix of the special-prime widths (61, 61, 61, 35)
+that fits the 836-bit QP limit, with at least two special primes. An
+explicit `num_special_primes` fixes the count. Studio rejects an oversized
+chain. Larger lists can increase key size and latency.
 
 **The largest incoming scale supported without rescaling is `2**32`,
 inclusive.** Prefer `2**30` for more precision. Above the limit, keep one

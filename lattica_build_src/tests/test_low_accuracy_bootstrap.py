@@ -18,9 +18,18 @@ def _params(**changes):
     return HomParams(**(options | changes))
 
 
-def test_chain_and_round_trip():
-    params = _params()
-    levels = 6
+@pytest.mark.parametrize("grid, expected_specials", [
+    (None, 4),
+    (((50,), (60, 30)), 4),
+    (((60, 30), (60, 30), (30,)), 4),
+    (((60, 30),) * 3, 3),
+    (((52, 26),) * 3 + ((26,),), 3),
+    (((60, 30),) * 4, 2),
+])
+def test_chain_and_round_trip(grid, expected_specials):
+    params = _params(full_q_list_precision=grid)
+    expected = ((52, 26),) * 3 if grid is None else grid
+    levels = sum(map(len, expected))
     pipeline = HomomorphicPipeline(
         hom=SequentialHomOp(Bootstrap(), *[HomConstMul((1,)) for _ in range(levels)],
                             HomSumSlots(nb_cols=4096), Bootstrap()),
@@ -29,9 +38,10 @@ def test_chain_and_round_trip():
     loaded = HomParams.from_dict(params.to_dict())
     boot = loaded.boot_params
     assert loaded.low_accuracy_boot and boot.low_accuracy and boot.lcr_first_cts
-    assert loaded.full_q_list_precision == ((52, 26),) * 3
-    assert loaded.ghs_keyswtich_scale_precision == (61, 61, 61, 35)
-    assert loaded.g_base_bits == 218
+    assert loaded.full_q_list_precision == expected
+    assert loaded.num_special_primes == expected_specials
+    assert loaded.ghs_keyswtich_scale_precision == (61, 61, 61, 35)[:expected_specials]
+    assert loaded.g_base_bits == sum(loaded.ghs_keyswtich_scale_precision)
     assert (boot.cosine_deg, boot.n_cosine_levels, boot.n_double_angle) == (12, 4, 4)
     assert (boot.q_base_precision, boot.eval_mod_scale, boot.stc_scale) == (53, 39, 23)
     remaining = list(map(len, boot.eval_mod_q_list_precision))
@@ -51,7 +61,7 @@ def test_chain_and_round_trip():
 
 
 @pytest.mark.parametrize("changes, message", [
-    ({"full_q_list_precision": ((60, 30),) * 3}, "full_q_list_precision"),
+    ({"full_q_list_precision": ((63, 30),)}, "62 bits"),
     ({"low_accuracy_boot": False, "num_special_primes": 3, "full_q_list_precision": ((60,),)}, "65536"),
     ({"sk_hw": 512}, "1024"),
     ({"err_std": 0}, "3.19"),
@@ -59,7 +69,7 @@ def test_chain_and_round_trip():
     ({"n_slots": 128}, "128"),
     ({"slim_boot": True}, "CtS-first"),
     ({"low_accuracy_boot": 1}, "bool"),
-    ({"num_special_primes": 1}, "four special primes"),
+    ({"num_special_primes": 1}, "two to four special primes"),
 ])
 def test_invalid_profile(changes, message):
     with pytest.raises(ValueError, match=message):
@@ -108,16 +118,16 @@ def test_other_ring_sizes_without_bootstrap():
     assert not HomParams.from_dict(params.to_dict()).bootstrapping
 
 
-def test_chain_checks_actual_product(monkeypatch):
-    from lattica_build.params import level_and_scale_tracing as tracing
-
-    draw = tracing.get_primes_from_precisions_list
-
-    def oversized(precisions):
-        factors = draw(precisions)
-        factors[-1][0] *= 4
-        return factors
-
-    monkeypatch.setattr(tracing, "get_primes_from_precisions_list", oversized)
+def test_explicit_special_prime_count_is_preserved():
+    params = _params(num_special_primes=3)
+    pipeline = HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,))
+    pipeline.serialize(params)
+    assert HomParams.from_dict(params.to_dict()).num_special_primes == 3
     with pytest.raises(ValueError, match="836"):
-        HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,)).serialize(_params())
+        pipeline.serialize(_params(full_q_list_precision=((60, 30),) * 3, num_special_primes=4))
+
+
+def test_chain_checks_actual_product():
+    with pytest.raises(ValueError, match="836"):
+        HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,)).serialize(
+            _params(full_q_list_precision=((60, 30),) * 5))
