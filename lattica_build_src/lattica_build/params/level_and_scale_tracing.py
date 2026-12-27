@@ -9,7 +9,9 @@ from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
 
-from lattica_build.params.bootstrapping_params import LOW_SPLIT_GRIDS, MAX_LOG_QP_128, SPECIAL_PRIME_BITS
+from lattica_build.params.bootstrapping_params import (
+    FAST26_GRID, MAX_LOG_QP_128, SPECIAL_PRIME_BITS, supports_low_split,
+)
 from lattica_build.params.params import DecompositionType
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
@@ -21,10 +23,10 @@ class ModulusChain():
         self.post_init()
         boot = hom_params.boot_params
         if boot is not None and boot.low_split and (
-                hom_params.full_q_list_precision not in LOW_SPLIT_GRIDS.get(hom_params.pt_scale, ())
-                or boot.fast26 != (hom_params.pt_scale == 2**26)):
+                not supports_low_split(hom_params.full_q_list_precision, hom_params.pt_scale)
+                or boot.fast26 != (hom_params.full_q_list_precision == FAST26_GRID)):
             raise ValueError("The two-prime standalone StC requires five or six 30-bit levels at scale 2**30 "
-                             "or six 26-bit levels at scale 2**26")
+                             "or six 26-bit levels")
         if boot is not None and boot.low_accuracy:
             if (hom_params.n != 32768 or hom_params.sk_hw != 1024 or hom_params.err_std != 3.19
                     or hom_params.decomposition_type != DecompositionType.HYBRID

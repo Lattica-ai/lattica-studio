@@ -65,15 +65,17 @@ def test_chain_and_round_trip(stc_primes, levels):
     assert math.prod(p for row in chain.factors_per_row[:end] for p in row) <= 2**836
 
 
-def test_fast_26_bit_chain():
+@pytest.mark.parametrize("scale", [2**26, 2**30, 2**31, 2**32])
+def test_fast_26_bit_chain(scale):
     grid = ((52, 26),) * 3
-    params = _params(full_q_list_precision=grid, pt_scale=2**26)
+    params = _params(full_q_list_precision=grid, pt_scale=scale)
     pipeline = HomomorphicPipeline(
         hom=SequentialHomOp(Bootstrap(), *[HomConstMul((1,)) for _ in range(6)], Bootstrap()),
         input_shape=(16384,))
     pipeline.serialize(params)
     loaded = HomParams.from_dict(params.to_dict())
     boot = loaded.boot_params
+    assert loaded.pt_scale == scale
     assert boot.fast26 and boot.short_prefix and boot.low_split
     assert (boot.q_base_precision, boot.eval_mod_scale, boot.exit_scale_for(16384)) == (53, 39, 43)
     assert boot.stc_q_list_precision == ((46, 23),)
@@ -88,7 +90,7 @@ def test_fast_26_bit_chain():
 
 @pytest.mark.parametrize("changes, message", [
     ({"boot_stc_primes": 2, "pt_scale": 2**26}, "six 26-bit"),
-    ({"boot_stc_primes": 2, "full_q_list_precision": ((52, 26),) * 3}, "six 26-bit"),
+    ({"boot_stc_primes": 2, "full_q_list_precision": ((52, 26),) * 2}, "six 26-bit"),
     ({"boot_stc_primes": 3, "full_q_list_precision": ((60, 30),) * 3}, "836"),
     ({"boot_stc_primes": 2, "pt_scale": 2**31}, "five or six 30-bit"),
     ({"boot_stc_primes": 2, "full_q_list_precision": ((30,),)}, "five or six 30-bit"),
@@ -103,6 +105,21 @@ def test_fast_26_bit_chain():
 def test_invalid_profile(changes, message):
     with pytest.raises(ValueError, match=message):
         HomomorphicPipeline(hom=Bootstrap(), input_shape=(128,)).serialize(_params(**changes))
+
+
+def test_fast_input_limit_uses_current_scale_and_remaining_primes():
+    def params(scale, rows=0):
+        return _params(full_q_list_precision=((52, 26),) * 3, pt_scale=scale, num_init_rows=rows)
+
+    refresh = Bootstrap(target_output_scale=2**30)
+    with pytest.raises(ValueError, match="input scale exceeds"):
+        HomomorphicPipeline(hom=refresh, input_shape=(16384,)).serialize(params(2**32 + 1))
+    HomomorphicPipeline(hom=Bootstrap(target_output_scale=2**30), input_shape=(16384,)).serialize(
+        params(2**40, rows=1))
+    # A high output target is allowed. A later refresh still needs a spare prime.
+    ops = [Bootstrap(target_output_scale=2**34), *[HomConstMul((1,)) for _ in range(6)], Bootstrap()]
+    with pytest.raises(ValueError, match="input scale exceeds"):
+        HomomorphicPipeline(hom=SequentialHomOp(*ops), input_shape=(16384,)).serialize(params(2**30))
 
 
 def test_old_params_keep_standard_profile():

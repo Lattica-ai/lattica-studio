@@ -167,7 +167,7 @@ class HomParams:
                 params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
                 lcr_first_cts=boot_lcr_first_cts, low_precision=params.low_precision_boot, slim_join=boot_slim_join,
                 low_accuracy=params.low_accuracy_boot, stc_primes=params.boot_stc_primes,
-                pipeline_primes=sum(map(len, params.full_q_list_precision)), pipeline_scale=params.pt_scale)
+                pipeline_primes=sum(map(len, params.full_q_list_precision)), pipeline_grid=params.full_q_list_precision)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
         params.consumption_order = consumption_order

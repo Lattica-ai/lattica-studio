@@ -143,10 +143,25 @@ LOW_PRECISION = BootPrecision(eval_mod_scale=31, stc_scale=26, per_n_slots={
 # error below 0.00041 even for constant unit inputs. The split below is for StC.
 # CtS moves one more stage into the first factor alongside the sparse trace,
 # for 64 terms at each packing. The other two factors each consume one prime.
-LOW_SPLIT_GRIDS = {
-    2**30: (((60, 30), (60, 30), (30,)), ((60, 30),) * 3),
-    2**26: (((52, 26),) * 3,),
-}
+FAST26_GRID = ((52, 26),) * 3
+LOW_SPLIT_GRIDS = (((60, 30), (60, 30), (30,)), ((60, 30),) * 3)
+
+
+def supports_low_split(grid, pt_scale):
+    """The 26-bit rescale primes are independent of the incoming message scale."""
+    return grid == FAST26_GRID or (pt_scale == 2**30 and grid in LOW_SPLIT_GRIDS)
+
+
+def fast26_prefix_target(pt_scale, has_spare_prime):
+    """Normalize unusually large scales before dropping to q0, only when necessary."""
+    if pt_scale <= 2**32:
+        return None
+    if not has_spare_prime:
+        raise ValueError("Fast bootstrap input scale exceeds 2**32 at the base prime. "
+                         "Leave one rescale prime available or reduce the scale before Bootstrap.")
+    return 2**26
+
+
 LOW_ACCURACY_SLOTS = {
     12: SlotCountParams((4, 5, 3), 42, 7, 7, 51),
     13: SlotCountParams((4, 5, 4), 42, 7, 7, 51),
@@ -192,7 +207,7 @@ class BootstrappingParams:
                         hybrid: bool, low_precision: bool = False, fused_levels: int = 0,
                         pipeline_primes: int = 0, stc_primes: int | None = None,
                         complex_slots: bool = False, low_accuracy: bool = False,
-                        pipeline_scale: int | None = None) -> "BootstrappingParams":
+                        pipeline_grid: tuple[tuple[int, ...], ...] = ()) -> "BootstrappingParams":
         """The chain for bootstraps of these slot counts (each needs an entry in the profile's per_n_slots): as
         many CtS and StC levels as the deepest split, and CtS primes as wide as the widest need.
         A bootstrap with a shallower split skips the levels it does not use.
@@ -236,7 +251,7 @@ class BootstrappingParams:
             stc_primes = max(1, fused_levels - pipeline_primes - hosted)
         params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, low_precision=low_precision,
                      low_accuracy=low_accuracy, slim_join=slim_join, stc_primes=stc_primes,
-                     pipeline_primes=pipeline_primes, pipeline_scale=pipeline_scale)
+                     pipeline_primes=pipeline_primes, pipeline_grid=pipeline_grid)
         if not hybrid or dft_levels == 1:
             return params
         for n_slots in slot_counts:
@@ -246,7 +261,7 @@ class BootstrappingParams:
                 return params
         return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
                    low_precision=low_precision, low_accuracy=low_accuracy, slim_join=slim_join, stc_primes=stc_primes,
-                   pipeline_primes=pipeline_primes, pipeline_scale=pipeline_scale)
+                   pipeline_primes=pipeline_primes, pipeline_grid=pipeline_grid)
 
     @staticmethod
     def _n_slots_entry(n_slots: int, profile: BootPrecision) -> SlotCountParams:
@@ -319,7 +334,7 @@ class BootstrappingParams:
     def __init__(self, slim_boot: bool, dft_levels: int, cts_scale: int,
                  lcr_first_cts: bool = False, low_precision: bool = False,
                  slim_join: bool = False, stc_primes: int | None = None, low_accuracy: bool = False,
-                 pipeline_primes: int = 0, pipeline_scale: int | None = None) -> None:
+                 pipeline_primes: int = 0, pipeline_grid: tuple[tuple[int, ...], ...] = ()) -> None:
         """A bootstrap reads its input's slot type: real slots take one EvalMod, over the real part
         (complex slots take two, on the real and imaginary parts); two or more real ciphertexts
         go through in pairs, as the two parts of one complex ciphertext. slim_boot: StC first,
@@ -382,7 +397,7 @@ class BootstrappingParams:
         # None uses the ordinary one-factor-per-level cosine schedule.
         self.cosine_rescale_rows = None
         self.short_prefix = self.low_split and pipeline_primes == 6
-        self.fast26 = self.short_prefix and pipeline_scale == 2**26
+        self.fast26 = self.short_prefix and pipeline_grid == FAST26_GRID
         if self.low_split:
             # The prefix runs on q0. CtS consumes one packed row after its
             # level-conserving factor. StC consumes one packed row as well.

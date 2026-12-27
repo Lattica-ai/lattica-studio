@@ -260,18 +260,46 @@ primes. A five-level pipeline can request the previous 47-bit profile
 with `boot_stc_primes=3`. Rebuild saved pipelines, keys and transcripts
 when moving from the experimental two-prime schedule.
 
-For a faster six-level refresh, set `pt_scale=2**26` and
-`full_q_list_precision=((52, 26),) * 3` together in the example above.
-The six rescale primes are now approximately 26 bits each. Verify the
-precision of the intervening computations at that scale. This version uses
-a 53-bit base, a 43-bit EvalMod exit and two 23-bit StC factors. Three
-61-bit special primes and a fourth 35-bit prime give a full-chain
-`log2(QP) ≈ 834.58`. Rebuild models and keys before switching profiles.
-
 For the 30-bit grids, the first CtS factor consumes no prime. The two remaining factors share
 62 bits. EvalMod uses 302 nominal bits at six levels and StC uses 52.
 With a 57-bit base, 180 pipeline bits and three 61-bit special primes,
 the maximum full-chain key has `log2(QP) ≈ 834.00`.
+
+### Fast six-level profile and input scale
+
+**Maximum input scale without a rescale at Bootstrap is `2**32`, inclusive.**
+Select `full_q_list_precision=((52, 26),) * 3` with `low_accuracy_boot=True`.
+You can keep `pt_scale=2**30` in the example above. The grid selects six
+approximately 26-bit rescale primes, independent of the message scale.
+The limit applies to the ciphertext reaching each `Bootstrap`, including
+scale changes from earlier operations.
+
+Prefer `2**30` when the pipeline allows it. At `2**32`, eight RTX 5090
+tests with uniform input components in [−0.73, 0.73] measured 9.62–10.18
+worst-slot bits. Constant inputs can lose more precision. At 16K complex
+slots with every value equal to 1+i, the measured worst-slot precision
+was 8.70 bits at `2**32` and 9.93 bits at `2**30`. The scale limit does
+not guarantee a minimum number of accurate bits.
+
+| Incoming ciphertext | Behavior |
+|---|---|
+| Scale at most `2**32` | Refresh directly, even if only the base prime remains. |
+| Scale above `2**32` with a spare prime | Use that prime for one input rescale toward `2**26`. The extra work occurs before the refresh and all six levels are returned. |
+| Scale above `2**32` on the base alone | Reject the input. Leave a prime available or arrange a lower scale in the preceding computation. |
+
+`Bootstrap()` preserves the incoming scale by default, including after
+internal normalization. `Bootstrap(target_output_scale=2**30)` instead
+sets the output scale in the final transform. This requires no extra
+rescale or application prime. It does not change the input limit.
+For example, two inputs at `2**30` multiplied and rescaled by one 26-bit
+prime can land near `2**34`. Account for this when planning the next refresh.
+One spare prime cannot accommodate arbitrarily large scales.
+
+The fast profile uses a 53-bit base, a 43-bit EvalMod exit and two 23-bit
+StC factors. Three 61-bit special primes and a fourth 35-bit prime give a
+full-chain `log2(QP) ≈ 834.58`. Rebuild models and keys when changing grids.
+
+### Accuracy and deployment
 
 The six-level schedule packs EvalMod into five rows. Rebuild saved
 pipelines, evaluation keys and replay artifacts after this change.
