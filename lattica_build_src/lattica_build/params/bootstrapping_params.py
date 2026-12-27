@@ -79,11 +79,6 @@ BOOT_PARAMS_PER_N_SLOTS = {
 # The most terms the level-conserving first CtS level sums. A term is one diagonal of the first CtS factor, taken once
 # per rotation of the SubSum trace in a sparse bootstrap.
 LCR_MAX_TERMS = 192
-# The most bits of log QP any key may have for 128-bit security under a secret key of hamming weight 1024, by ring
-# dimension. The cheapest attack is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries the N
-# rotations x^i s of the secret (ePrint 2026/279, 2026/366): in the MATZOV cost model it crosses 128 bits at about 419
-# for 2**14, 838 for 2**15 and 1686 for 2**16, and each bound is below its crossing.
-MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 836, 2 ** 16: 1683}
 SPECIAL_PRIME_BITS = 61
 # A level-conserving chain's EvalMod rows: the cosine's five, then two 62-bit words (WORD_LIMIT_BITS) for the three
 # double angles. Double angle i squares its input, of scale 2**s_(i-1), and drops primes of d_i bits, so

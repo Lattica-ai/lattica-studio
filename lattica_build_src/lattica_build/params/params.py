@@ -40,6 +40,9 @@ class HomParams:
     sk_hw: int = 0
     bv_gadget_bits: int = 4
     decomposition_type: Union[DecompositionType, str] = DecompositionType.HYBRID
+    # HYBRID: the most bits of QP a switch key may have, the primes of its level and its special primes together.
+    # A prime counts as its bit size rounded to the nearest integer.
+    max_log_qp: int | None = None
     # With a bootstrap: fresh ciphertexts hold this many pipeline rows, counted from the bottom of the chain (the
     # last pipeline rows), plus the bootstrap base. None: all the pipeline rows.
     num_init_rows: int | None = None
@@ -86,6 +89,13 @@ class HomParams:
                 f"decomposition_type must be DecompositionType or valid str, got {type(self.decomposition_type).__name__}"
             )
 
+        if self.decomposition_type == DecompositionType.HYBRID:
+            if not isinstance(self.max_log_qp, int) or self.max_log_qp < 1:
+                raise ValueError("max_log_qp must be an int >= 1 when using HYBRID decomposition; "
+                                 f"got {self.max_log_qp!r}.")
+        elif self.max_log_qp is not None:
+            raise ValueError(f"max_log_qp must be None when using BV decomposition; got {self.max_log_qp!r}.")
+
         if not isinstance(self.pt_scale, int) or self.pt_scale < 1:
             raise ValueError(f"pt_scale must be an int >= 1; got {self.pt_scale!r}.")
 
@@ -109,6 +119,7 @@ class HomParams:
             "sk_hw": self.sk_hw,
             "bv_gadget_bits": self.bv_gadget_bits,
             "decomposition_type": self.decomposition_type,
+            "max_log_qp": self.max_log_qp,
             "ring_switch_params": (
                 self.ring_switch_params.to_dict()
                 if self.ring_switch_params is not None else None

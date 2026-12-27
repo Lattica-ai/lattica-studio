@@ -32,6 +32,7 @@ class Pipeline(PipelineWrapper):
             n=2 ** 13,
             full_q_list_precision=((61,), (61,)),
             pt_scale=2 ** 32,
+            max_log_qp=183,
         )
 
     def _set_custom_data(self) -> None:

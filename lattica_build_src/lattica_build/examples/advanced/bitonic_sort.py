@@ -130,6 +130,7 @@ class Pipeline(PipelineWrapper):
             pt_scale=2 ** LOG_SCALE,
             sk_hw=1024,
             n_slots=self.array_len,
+            max_log_qp=1683,
         )
 
     def _set_example_pt(self) -> torch.Tensor:

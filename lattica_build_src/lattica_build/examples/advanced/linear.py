@@ -31,4 +31,5 @@ class Pipeline(PipelineWrapper):
             full_q_list_precision=((61, 35), (55,), (61,)),
             pt_scale=2 ** 30,
             decomposition_type=DecompositionType.HYBRID,
+            max_log_qp=402,
         )

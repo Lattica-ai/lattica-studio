@@ -22,4 +22,5 @@ class Pipeline(PipelineWrapper):
             # 28 values in 32 slots: slots 28..31 are zero padding, so the last of
             # each sum's 32 / NB_COLS slots adds nothing
             n_slots=32,
+            max_log_qp=244,
         )

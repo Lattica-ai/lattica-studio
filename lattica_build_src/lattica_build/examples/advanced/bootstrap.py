@@ -40,6 +40,7 @@ class Pipeline(PipelineWrapper):
             err_std=3.19,
             sk_hw=1024,
             num_init_rows=0,
+            max_log_qp=1683,
         )
 
     def verify_results(self, actual: torch.Tensor, expected: torch.Tensor) -> None:

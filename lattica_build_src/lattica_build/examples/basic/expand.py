@@ -21,4 +21,5 @@ class Pipeline(PipelineWrapper):
             full_q_list_precision=((60,), (60,)),
             pt_scale=2 ** 30,
             n_slots=K,
+            max_log_qp=181,
         )

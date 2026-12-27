@@ -228,6 +228,7 @@ class Pipeline(PipelineWrapper):
             pt_scale=PT_SCALE,
             sk_hw=1024,
             n_slots=SUBRING_SLOTS,
+            max_log_qp=1683,
         )
 
     @staticmethod
