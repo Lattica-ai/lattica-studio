@@ -29,7 +29,7 @@ Main fields you will tune:
 | `full_q_list_precision` | Level-budget blueprint. The low-accuracy profile supplies three rows by default. |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
-| `num_special_primes` | Required for standard `HYBRID`. Selected automatically for the low-accuracy profile. Use `0` for `BV`. |
+| `num_special_primes` | Required for `HYBRID`; must be `0` for `BV`. |
 | `bv_gadget_bits` | Gadget base bits for `BV`. |
 | `err_std` | Encryption noise standard deviation. |
 | `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
@@ -274,7 +274,7 @@ from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.params.params import HomParams
 
 pipeline = HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,))
-params = HomParams(n=2**15, pt_scale=2**30, low_accuracy_boot=True)
+params = HomParams(n=2**15, pt_scale=2**30, low_accuracy_boot=True, num_special_primes=4)
 pipeline.serialize(params)
 ```
 
@@ -290,16 +290,14 @@ primes, use the following configuration.
 
 ```python
 params = HomParams(
-    n=2**15, pt_scale=2**30, low_accuracy_boot=True,
+    n=2**15, pt_scale=2**30, low_accuracy_boot=True, num_special_primes=4,
     full_q_list_precision=((60, 30),) * 4,
 )
 ```
 
-The low-accuracy builder keeps the application rows as specified. It
-selects the longest prefix of the special-prime widths (61, 61, 61, 35)
-that fits the 836-bit QP limit, with at least two special primes. An
-explicit `num_special_primes` fixes the count. Studio rejects an oversized
-chain. Larger lists can increase key size and latency.
+The low-accuracy builder keeps the application rows as specified. Larger
+lists can increase key size and latency. The profile needs at least two
+special primes.
 
 **The largest incoming scale supported without rescaling is `2**32`,
 inclusive.** Prefer `2**30` for more precision. Above the limit, keep one

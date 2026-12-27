@@ -1,7 +1,5 @@
 """Builder contract for the standalone low-accuracy CKKS refresh."""
 
-import math
-
 import pytest
 
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
@@ -14,19 +12,19 @@ from lattica_build.params.params import HomParams
 
 
 def _params(**changes):
-    options = dict(n=32768, pt_scale=2**30, num_init_rows=0, low_accuracy_boot=True)
+    options = dict(n=32768, pt_scale=2**30, num_init_rows=0, low_accuracy_boot=True, num_special_primes=4)
     return HomParams(**(options | changes))
 
 
-@pytest.mark.parametrize("grid, expected_specials", [
-    (None, 4),
-    (((50,), (60, 30)), 4),
-    (((60, 30), (60, 30), (30,)), 4),
-    (((60, 30),) * 3, 3),
-    (((52, 26),) * 3 + ((26,),), 3),
-    (((60, 30),) * 4, 2),
+@pytest.mark.parametrize("grid", [
+    None,
+    ((50,), (60, 30)),
+    ((60, 30), (60, 30), (30,)),
+    ((60, 30),) * 3,
+    ((52, 26),) * 3 + ((26,),),
+    ((60, 30),) * 4,
 ])
-def test_chain_and_round_trip(grid, expected_specials):
+def test_chain_and_round_trip(grid):
     params = _params(full_q_list_precision=grid)
     expected = ((52, 26),) * 3 if grid is None else grid
     levels = sum(map(len, expected))
@@ -39,9 +37,6 @@ def test_chain_and_round_trip(grid, expected_specials):
     boot = loaded.boot_params
     assert loaded.low_accuracy_boot and boot.low_accuracy and boot.lcr_first_cts
     assert loaded.full_q_list_precision == expected
-    assert loaded.num_special_primes == expected_specials
-    assert loaded.ghs_keyswtich_scale_precision == (61, 61, 61, 35)[:expected_specials]
-    assert loaded.g_base_bits == sum(loaded.ghs_keyswtich_scale_precision)
     assert (boot.cosine_deg, boot.n_cosine_levels, boot.n_double_angle) == (12, 4, 4)
     assert (boot.q_base_precision, boot.eval_mod_scale, boot.stc_scale) == (53, 39, 23)
     remaining = list(map(len, boot.eval_mod_q_list_precision))
@@ -57,7 +52,6 @@ def test_chain_and_round_trip(grid, expected_specials):
     assert chain.factors_per_row == params.mod_chain.factors_per_row
     assert chain.get_init_rows(loaded) == chain.section_rows["boot_base"]
     assert sum(len(chain.factors_per_row[r]) for r in chain.section_rows["pipeline"]) == levels
-    assert math.prod(p for row in chain.factors_per_row for p in row) <= 2**836
 
 
 @pytest.mark.parametrize("changes, message", [
@@ -69,7 +63,7 @@ def test_chain_and_round_trip(grid, expected_specials):
     ({"n_slots": 128}, "128"),
     ({"slim_boot": True}, "CtS-first"),
     ({"low_accuracy_boot": 1}, "bool"),
-    ({"num_special_primes": 1}, "two to four special primes"),
+    ({"num_special_primes": 1}, "two special primes"),
 ])
 def test_invalid_profile(changes, message):
     with pytest.raises(ValueError, match=message):
@@ -93,8 +87,6 @@ def test_validate_serialized_profile():
     data = params.to_dict()
     with pytest.raises(ValueError, match="32768"):
         HomParams.from_dict(data | {"n": 65536})
-    with pytest.raises(ValueError, match="special primes"):
-        HomParams.from_dict(data | {"ghs_keyswtich_scale_precision": (61,) * 4})
 
 
 def test_incoming_scale_checked_at_each_bootstrap():
@@ -116,18 +108,3 @@ def test_other_ring_sizes_without_bootstrap():
     params = HomParams(n=2**15, pt_scale=2**30, full_q_list_precision=((60, 30),), num_special_primes=2)
     HomomorphicPipeline(hom=HomConstMul((1,)), input_shape=(4096,)).serialize(params)
     assert not HomParams.from_dict(params.to_dict()).bootstrapping
-
-
-def test_explicit_special_prime_count_is_preserved():
-    params = _params(num_special_primes=3)
-    pipeline = HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,))
-    pipeline.serialize(params)
-    assert HomParams.from_dict(params.to_dict()).num_special_primes == 3
-    with pytest.raises(ValueError, match="836"):
-        pipeline.serialize(_params(full_q_list_precision=((60, 30),) * 3, num_special_primes=4))
-
-
-def test_chain_checks_actual_product():
-    with pytest.raises(ValueError, match="836"):
-        HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,)).serialize(
-            _params(full_q_list_precision=((60, 30),) * 5))

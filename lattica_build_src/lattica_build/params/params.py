@@ -6,8 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence, Tuple, Union
 
 from lattica_build.params.bootstrapping_params import (
-    BootstrappingParams, DEFAULT_LOW_ACCURACY_GRID, LOW_ACCURACY_SPECIAL_BITS,
-    validate_bootstrap_ring, validate_low_accuracy_special_primes,
+    BootstrappingParams, DEFAULT_LOW_ACCURACY_GRID, validate_bootstrap_ring,
 )
 
 QListNorm = Tuple[Tuple[int, ...], ...]
@@ -64,13 +63,10 @@ class HomParams:
     def __post_init__(self) -> None:
         if not isinstance(self.low_accuracy_boot, bool):
             raise ValueError("low_accuracy_boot must be a bool")
-        self.auto_special_primes = self.low_accuracy_boot and self.num_special_primes == 0
         if self.low_accuracy_boot:
             validate_bootstrap_ring(self.n, True)
             if self.full_q_list_precision is None:
                 self.full_q_list_precision = DEFAULT_LOW_ACCURACY_GRID
-            if self.auto_special_primes:
-                self.num_special_primes = len(LOW_ACCURACY_SPECIAL_BITS)
             if self.sk_hw == 0:
                 self.sk_hw = 1024
         elif self.full_q_list_precision is None:
@@ -102,7 +98,8 @@ class HomParams:
                     "num_special_primes must be greater than 0 when using HYBRID decomposition; "
                     f"got {self.num_special_primes}"
                 )
-            self._set_special_primes(self.num_special_primes)
+            self.ghs_keyswtich_scale_precision = (61,) * self.num_special_primes
+            self.g_base_bits = 61 * self.num_special_primes
         else:
             if not isinstance(self.bv_gadget_bits, int) or self.bv_gadget_bits < 1:
                 raise ValueError(f"bv_gadget_bits must be an int >= 1; got {self.bv_gadget_bits!r}.")
@@ -138,14 +135,6 @@ class HomParams:
                              f"pipeline rows; got {self.num_init_rows!r}.")
         if not isinstance(self.slim_boot, bool):
             raise ValueError(f"slim_boot must be a bool; got {self.slim_boot!r}.")
-
-    def _set_special_primes(self, count: int):
-        if self.low_accuracy_boot and not 2 <= count <= len(LOW_ACCURACY_SPECIAL_BITS):
-            raise ValueError("low_accuracy_boot requires two to four special primes")
-        self.num_special_primes = count
-        self.ghs_keyswtich_scale_precision = (
-            LOW_ACCURACY_SPECIAL_BITS[:count] if self.low_accuracy_boot else (61,) * count)
-        self.g_base_bits = sum(self.ghs_keyswtich_scale_precision)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -184,11 +173,7 @@ class HomParams:
         boot_lcr_first_cts = d.pop("boot_lcr_first_cts", False)
         consumption_order = d.pop("consumption_order", None)
 
-        if d.get("low_accuracy_boot", False):
-            widths = d.get("ghs_keyswtich_scale_precision")
-            validate_low_accuracy_special_primes(widths, d.pop("g_base_bits", None))
-            d["num_special_primes"] = len(widths)
-        elif "g_base_bits" in d:
+        if "g_base_bits" in d:
             if d["decomposition_type"]==DecompositionType.BV:
                 d["bv_gadget_bits"] = d.pop("g_base_bits")
             else:

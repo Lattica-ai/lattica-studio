@@ -101,15 +101,6 @@ LOW_ACCURACY_SLOTS = {
     14: SlotCountParams((4, 4, 6), 59, 7, 7, 43),
 }
 DEFAULT_LOW_ACCURACY_GRID = ((52, 26),) * 3
-LOW_ACCURACY_SPECIAL_BITS = (61, 61, 61, 35)
-LOW_ACCURACY_MAX_LOG_QP = 836
-
-
-def validate_low_accuracy_special_primes(widths, g_base_bits):
-    widths = tuple(widths or ())
-    if (len(widths) < 2 or widths != LOW_ACCURACY_SPECIAL_BITS[:len(widths)]
-            or g_base_bits != sum(widths)):
-        raise ValueError("Invalid low_accuracy_boot special primes")
 
 
 def validate_bootstrap_ring(n: int, low_accuracy: bool):
@@ -169,7 +160,7 @@ class BootstrappingParams:
         slot_counts = list(slot_counts)
         if low_accuracy:
             validate_bootstrap_ring(n, low_accuracy)
-            if special_bits < sum(LOW_ACCURACY_SPECIAL_BITS[:2]):
+            if special_bits < 2 * 61:
                 raise ValueError("low_accuracy_boot needs at least two special primes for the first CtS factor")
         entries = [cls._n_slots_entry(n_slots, low_accuracy) for n_slots in slot_counts]
         dft_levels = max(len(entry.dft_split) for entry in entries)

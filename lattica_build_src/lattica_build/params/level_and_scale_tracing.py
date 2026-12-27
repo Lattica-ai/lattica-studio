@@ -10,9 +10,6 @@ from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
 
-from lattica_build.params.bootstrapping_params import (
-    LOW_ACCURACY_MAX_LOG_QP, LOW_ACCURACY_SPECIAL_BITS,
-)
 from lattica_build.params.params import DecompositionType
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
@@ -28,26 +25,10 @@ class ModulusChain():
         if boot is not None and boot.low_accuracy:
             if (hom_params.n != 32768 or hom_params.sk_hw != 1024 or hom_params.err_std != 3.19
                     or hom_params.decomposition_type != DecompositionType.HYBRID
-                    or not boot.lcr_first_cts or not 2 <= hom_params.num_special_primes <= len(LOW_ACCURACY_SPECIAL_BITS)):
+                    or not boot.lcr_first_cts):
                 raise ValueError("low_accuracy_boot requires N=32768, sk_hw=1024, err_std=3.19 and hybrid LCR keys")
         self._set_pipeline_sections(hom_params)
         self.post_init()
-        if boot is not None and boot.low_accuracy:
-            # Special primes are drawn last. Shortening their prefix leaves
-            # every application and bootstrap prime unchanged.
-            qp = math.prod(int(p) for row in self.factors_per_row for p in row)
-            count = hom_params.num_special_primes
-            if getattr(hom_params, "auto_special_primes", False):
-                while qp > 1 << LOW_ACCURACY_MAX_LOG_QP and count > 2:
-                    row = self.section_rows["special_primes"][count - 1]
-                    qp //= int(self.factors_per_row[row][0])
-                    count -= 1
-            if qp > 1 << LOW_ACCURACY_MAX_LOG_QP:
-                raise ValueError("low_accuracy_boot exceeds the 836-bit logQP limit.")
-            if count != hom_params.num_special_primes:
-                hom_params._set_special_primes(count)
-                self._set_pipeline_sections(hom_params)
-                self.post_init()
         # the absolute rows the level tracing drops, in order (apply_drop_config)
         self.drop_order = []
 
@@ -55,9 +36,9 @@ class ModulusChain():
         boot_params = hom_params.boot_params
         before, after = ([], []) if boot_params is None else boot_params.chain_sections()
         self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
-        widths = (LOW_ACCURACY_SPECIAL_BITS[:hom_params.num_special_primes] if getattr(hom_params, "low_accuracy_boot", False)
-                  else (61,) * hom_params.num_special_primes)
-        self.mod_chain_sections.append(["special_primes", tuple((bits,) for bits in widths)])
+        self.mod_chain_sections.append(
+            ["special_primes", ((61,),) * hom_params.num_special_primes],
+        )
 
     def post_init(self):
         # Compute rows range for each section.
