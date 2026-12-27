@@ -223,6 +223,8 @@ class BootstrappingParams:
         entries = [cls._n_slots_entry(n_slots, profile) for n_slots in slot_counts]
         dft_levels = max(len(entry.dft_split) for entry in entries)
         cts_scale = max(entry.cts_scale for entry in entries)
+        if low_accuracy and stc_primes == 2:
+            cts_scale = 59
         slim_join = slim_boot and complex_slots and all(2 * n_slots < n for n_slots in slot_counts)
         if stc_primes is None and fused_levels:
             hosted = profile.base_host_bits is not None
@@ -298,7 +300,12 @@ class BootstrappingParams:
         eval_mod_rows; None on the other chains, where EvalMod ends at its own scale."""
         if self.double_angle_rows is None:
             return None
-        return self._n_slots_entry(n_slots, self.profile).exit_scale
+        return 47 if self.low_split else self._n_slots_entry(n_slots, self.profile).exit_scale
+
+    @staticmethod
+    def local_stc_stages(n_slots: int) -> int:
+        """FFT stages left after the low-accuracy prefix on the input base prime."""
+        return {4096: 6, 8192: 7, 16384: 8}[n_slots]
 
     def __init__(self, slim_boot: bool, dft_levels: int, cts_scale: int,
                  lcr_first_cts: bool = False, low_precision: bool = False,
@@ -323,8 +330,9 @@ class BootstrappingParams:
                     f"(HomParams.to_dict records it); for params built directly, for_slot_counts with the slot counts "
                     f"they bootstrap gives it.")
         self.slim_boot = slim_boot
-        if low_accuracy and (slim_boot or slim_join or stc_primes not in (None, 3)
-                             or (dft_levels, cts_scale) != (3, 42)):
+        self.low_split = low_accuracy and stc_primes == 2
+        if low_accuracy and (slim_boot or slim_join or stc_primes not in (None, 2, 3)
+                             or (dft_levels, cts_scale) != (3, 59 if self.low_split else 42)):
             raise ValueError("low_accuracy_boot requires the three-stage standalone CtS-first profile")
         self.low_accuracy = low_accuracy
         self.profile = profile = bootstrap_precision(low_precision, low_accuracy)
@@ -361,9 +369,16 @@ class BootstrappingParams:
         self.stc_q_list_precision = self.get_q_list_precision(self.stc_scale, self.stc_primes)
         self.k = BOOT_CONFIGURATION['k']
         self.sparse_secret_hw = profile.sparse_secret_hw
+        if self.low_split:
+            # The prefix runs on q0. CtS consumes one packed row after its
+            # level-conserving factor. StC consumes one packed row as well.
+            self.eval_mod_scale = 39
+            self.cts_q_list_precision = ((62, 31),)
+            self.eval_mod_q_list_precision = ((39,),) * 5 + ((62, 42), (62, 33))
+            self.double_angle_rows = LOW_ACCURACY_ANGLE_ROWS
         self.q_list_precision = self.cts_q_list_precision +  self.eval_mod_q_list_precision + self.stc_q_list_precision
-        # q0, the ModRaise base modulus, has the EvalMod prime size
-        self.q_base_precision = self.eval_mod_scale
+        # The standalone prefix needs extra precision at q0 before the lift.
+        self.q_base_precision = 57 if self.low_split else self.eval_mod_scale
         # The base word: q0, or a hosted pipeline prime and q0. The hosted prime comes first, so a pipeline rescale
         # drops it and leaves q0.
         self.base_row_precision = (self.q_base_precision,)
@@ -373,4 +388,6 @@ class BootstrappingParams:
         # The cosine is even (in y = x - 1/(4K), evaluated through z = T_2(y)), so its top degree is 2^n - 2.
         # Degree 2^n - 8 (24 at 5 levels) takes the same levels with fewer ciphertext products.
         self.cosine_deg = 14 if low_accuracy else 2 ** self.n_cosine_levels - 8
+        if self.low_split:
+            self.cosine_deg = 12
         self.arcsine_deg = 2 ** self.n_arcsine_levels - 1   # 0 without an arcsine

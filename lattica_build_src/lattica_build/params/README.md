@@ -279,3 +279,15 @@ primes at full Q. The backend also checks each key with its selected special
 primes. The chain contains a pool of additional primes for use at lower
 levels. Build the client and backend with matching profile support
 and regenerate keys when changing profiles.
+
+### Five-level low-accuracy study
+
+On the study branch, opt into the split transform with
+`boot_stc_primes=2` in the standalone example. Keep
+`low_accuracy_boot=True`, `pt_scale=2**30` and
+`full_q_list_precision=((60, 30), (60, 30), (30,))`.
+The operator is still `Bootstrap()`. It refreshes to five usable levels.
+The split profile targets about 10 bits in the worst slot and can fall
+below that on individual messages. Omit `boot_stc_primes` for the
+original, higher-margin three-prime schedule. Changing the schedule
+requires fresh keys and replay artifacts with a matching Toolkit build.

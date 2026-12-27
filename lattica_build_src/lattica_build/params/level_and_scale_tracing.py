@@ -20,6 +20,9 @@ class ModulusChain():
         self._set_pipeline_sections(hom_params)
         self.post_init()
         boot = hom_params.boot_params
+        if boot is not None and boot.low_split and (
+                hom_params.full_q_list_precision != ((60, 30), (60, 30), (30,)) or hom_params.pt_scale != 2**30):
+            raise ValueError("The two-prime standalone StC requires five 30-bit levels at scale 2**30")
         if boot is not None and boot.low_accuracy:
             if (hom_params.n != 32768 or hom_params.sk_hw != 1024 or hom_params.err_std != 3.19
                     or hom_params.decomposition_type != DecompositionType.HYBRID
@@ -307,6 +310,9 @@ def init_levels_after_bootstrap(input, hom_params):
     boot_params = hom_params.boot_params
     if not hom_params.slim_boot:
         stc_levels = len(boot_params.dft_split(input.n_slots))
+        if boot_params.low_split:
+            # The last FFT group already ran on the input before ModRaise.
+            stc_levels -= 1
         if stc_levels > boot_params.stc_primes:
             raise ValueError(f"a bootstrap of {input.n_slots} slots has {stc_levels} StC levels, more than the "
                              f"chain's {boot_params.stc_primes} StC primes: give HomParams.boot_stc_primes at least "

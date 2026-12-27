@@ -20,8 +20,9 @@ def _params(**changes):
     return HomParams(**(options | changes))
 
 
-def test_chain_and_round_trip():
-    params = _params()
+@pytest.mark.parametrize("split_profile", [False, True])
+def test_chain_and_round_trip(split_profile):
+    params = _params(boot_stc_primes=2 if split_profile else None)
     pipeline = HomomorphicPipeline(
         hom=SequentialHomOp(Bootstrap(), *[HomConstMul((1,)) for _ in range(5)],
                             HomSumSlots(nb_cols=4096), Bootstrap()),
@@ -30,7 +31,12 @@ def test_chain_and_round_trip():
     loaded = HomParams.from_dict(params.to_dict())
     boot = loaded.boot_params
     assert loaded.low_accuracy_boot and boot.low_accuracy and boot.lcr_first_cts
-    assert (boot.cosine_deg, boot.n_cosine_levels, boot.n_double_angle) == (14, 4, 4)
+    assert boot.low_split == split_profile
+    assert (boot.cosine_deg, boot.n_cosine_levels, boot.n_double_angle) == (12 if split_profile else 14, 4, 4)
+    if split_profile:
+        assert boot.cts_q_list_precision == ((62, 31),)
+        assert boot.stc_q_list_precision == ((52, 26),)
+        assert (boot.q_base_precision, boot.eval_mod_scale) == (57, 39)
     for slots in (4096, 8192, 16384):
         split = boot.dft_split(slots)
         assert sum(split) == slots.bit_length() - 1
@@ -48,6 +54,8 @@ def test_chain_and_round_trip():
 
 @pytest.mark.parametrize("changes, message", [
     ({"full_q_list_precision": ((60, 30),) * 3}, "836"),
+    ({"boot_stc_primes": 2, "pt_scale": 2**31}, "five 30-bit"),
+    ({"boot_stc_primes": 2, "full_q_list_precision": ((30,),)}, "five 30-bit"),
     ({"sk_hw": 512}, "1024"),
     ({"err_std": 0}, "3.19"),
     ({"n": 65536}, "32768"),
