@@ -260,7 +260,15 @@ primes. A five-level pipeline can request the previous 47-bit profile
 with `boot_stc_primes=3`. Rebuild saved pipelines, keys and transcripts
 when moving from the experimental two-prime schedule.
 
-The first CtS factor consumes no prime. The two remaining factors share
+For a faster six-level refresh, set `pt_scale=2**26` and
+`full_q_list_precision=((52, 26),) * 3` together in the example above.
+The six rescale primes are now approximately 26 bits each. Verify the
+precision of the intervening computations at that scale. This version uses
+a 53-bit base, a 43-bit EvalMod exit and two 23-bit StC factors. Three
+61-bit special primes and a fourth 35-bit prime give a full-chain
+`log2(QP) ≈ 834.58`. Rebuild models and keys before switching profiles.
+
+For the 30-bit grids, the first CtS factor consumes no prime. The two remaining factors share
 62 bits. EvalMod uses 302 nominal bits at six levels and StC uses 52.
 With a 57-bit base, 180 pipeline bits and three 61-bit special primes,
 the maximum full-chain key has `log2(QP) ≈ 834.00`.

@@ -65,7 +65,30 @@ def test_chain_and_round_trip(stc_primes, levels):
     assert math.prod(p for row in chain.factors_per_row[:end] for p in row) <= 2**836
 
 
+def test_fast_26_bit_chain():
+    grid = ((52, 26),) * 3
+    params = _params(full_q_list_precision=grid, pt_scale=2**26)
+    pipeline = HomomorphicPipeline(
+        hom=SequentialHomOp(Bootstrap(), *[HomConstMul((1,)) for _ in range(6)], Bootstrap()),
+        input_shape=(16384,))
+    pipeline.serialize(params)
+    loaded = HomParams.from_dict(params.to_dict())
+    boot = loaded.boot_params
+    assert boot.fast26 and boot.short_prefix and boot.low_split
+    assert (boot.q_base_precision, boot.eval_mod_scale, boot.exit_scale_for(16384)) == (53, 39, 43)
+    assert boot.stc_q_list_precision == ((46, 23),)
+    assert len(boot.eval_mod_q_list_precision) == 5
+    chain = ModulusChain(loaded)
+    assert chain.factors_per_row == params.mod_chain.factors_per_row
+    assert chain.special_prime_widths[:4] == (61, 61, 61, 35)
+    end = chain.section_rows["special_primes"][3] + 1
+    qp = math.prod(p for row in chain.factors_per_row[:end] for p in row)
+    assert 834 < math.log2(qp) < 835
+
+
 @pytest.mark.parametrize("changes, message", [
+    ({"boot_stc_primes": 2, "pt_scale": 2**26}, "six 26-bit"),
+    ({"boot_stc_primes": 2, "full_q_list_precision": ((52, 26),) * 3}, "six 26-bit"),
     ({"boot_stc_primes": 3, "full_q_list_precision": ((60, 30),) * 3}, "836"),
     ({"boot_stc_primes": 2, "pt_scale": 2**31}, "five or six 30-bit"),
     ({"boot_stc_primes": 2, "full_q_list_precision": ((30,),)}, "five or six 30-bit"),

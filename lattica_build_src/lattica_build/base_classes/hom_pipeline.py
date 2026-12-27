@@ -367,14 +367,15 @@ class HomomorphicPipeline:
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
             slot_counts, fused_levels, complex_slots = self._bootstrap_slot_counts(hom_params)
             stc_primes = hom_params.boot_stc_primes
-            if (hom_params.low_accuracy_boot and stc_primes is None and hom_params.pt_scale == 2**30
-                    and hom_params.full_q_list_precision in LOW_SPLIT_GRIDS):
+            if (hom_params.low_accuracy_boot and stc_primes is None
+                    and hom_params.full_q_list_precision in LOW_SPLIT_GRIDS.get(hom_params.pt_scale, ())):
                 stc_primes = 2
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
                 hom_params.slim_boot, slot_counts, n=hom_params.n,
                 low_accuracy=hom_params.low_accuracy_boot, hybrid=hom_params.decomposition_type == DecompositionType.HYBRID,
                 low_precision=hom_params.low_precision_boot, fused_levels=fused_levels,
                 pipeline_primes=sum(len(row) for row in hom_params.full_q_list_precision),
+                pipeline_scale=hom_params.pt_scale,
                 stc_primes=stc_primes, complex_slots=complex_slots)
         hom_params.mod_chain = ModulusChain(hom_params)
 

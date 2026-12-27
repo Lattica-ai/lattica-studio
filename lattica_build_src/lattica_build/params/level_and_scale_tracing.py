@@ -21,9 +21,10 @@ class ModulusChain():
         self.post_init()
         boot = hom_params.boot_params
         if boot is not None and boot.low_split and (
-                hom_params.full_q_list_precision not in LOW_SPLIT_GRIDS
-                or hom_params.pt_scale != 2**30):
-            raise ValueError("The two-prime standalone StC requires five or six 30-bit levels at scale 2**30")
+                hom_params.full_q_list_precision not in LOW_SPLIT_GRIDS.get(hom_params.pt_scale, ())
+                or boot.fast26 != (hom_params.pt_scale == 2**26)):
+            raise ValueError("The two-prime standalone StC requires five or six 30-bit levels at scale 2**30 "
+                             "or six 26-bit levels at scale 2**26")
         if boot is not None and boot.low_accuracy:
             if (hom_params.n != 32768 or hom_params.sk_hw != 1024 or hom_params.err_std != 3.19
                     or hom_params.decomposition_type != DecompositionType.HYBRID
@@ -55,9 +56,13 @@ class ModulusChain():
             if hom_params.n in MAX_LOG_QP_128:
                 num_special_primes = min(num_special_primes, (MAX_LOG_QP_128[hom_params.n] + SPECIAL_PRIME_BITS)
                                          // (2 * SPECIAL_PRIME_BITS))
-        self.mod_chain_sections.append(
-            ["special_primes", ((SPECIAL_PRIME_BITS,),) * num_special_primes],
-        )
+        # At full Q, the six-level 26-bit profile fits a fourth, shorter
+        # special prime. Keep the same prefix for all lower levels.
+        widths = [SPECIAL_PRIME_BITS] * num_special_primes
+        if boot_params is not None and boot_params.fast26 and num_special_primes >= 4:
+            widths[3] = 35
+        self.special_prime_widths = tuple(widths)
+        self.mod_chain_sections.append(["special_primes", tuple((bits,) for bits in widths)])
 
     def post_init(self):
         # Compute rows range for each section.
