@@ -14,7 +14,7 @@ This folder contains FHE lifecycle operators that change ciphertext state (level
 
 - `Bootstrap` refreshes ciphertext level budget and can optionally force a target output scale.
 - `HomModSwitch` drops selected rows/columns from the active modulus chain and updates scale accordingly.
-- `HomRingSwitch` changes packing/ring context and refreshes level state.
+- `HomRingSwitch` changes packing/ring context and refreshes level state, and can optionally force a target output scale.
 
 ## Shape and scale notes
 

@@ -22,6 +22,7 @@ from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
+from lattica_build.operators.ml.h_batch_norm import HomBatchNorm
 from lattica_build.operators.ml.h_conv import HomConv
 from lattica_build.operators.polynomials.h_poly_eval_base import HomPolyEvalBase
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
@@ -133,11 +134,10 @@ def test_expand_clear_takes_a_padded_slot_axis(axis):
     torch.testing.assert_close(result, expected.T if axis == 1 else expected)
 
 
-def test_periodic_extend_clear_repeats_the_padded_period():
-    """3 values in a period of 4, repeated to 8: the period's zero padding repeats with the values."""
-    x = torch.tensor([2., 3., 5.])
-    result, _ = _slot_op_clear(HomPeriodicExtend(8), x, 4)
-    torch.testing.assert_close(result, torch.tensor([2., 3., 5., 0., 2., 3., 5., 0.]))
+def test_periodic_extend_makes_the_length_the_n_slots():
+    """A sum after it takes the 8 repeated values, the zero padding of the period of 4 included, not one period."""
+    result, _ = _slot_op_clear(SequentialHomOp(HomPeriodicExtend(8), HomSumSlots()), torch.tensor([2., 3., 5.]), 4)
+    torch.testing.assert_close(result, torch.tensor([20.]))
 
 
 def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
@@ -152,10 +152,11 @@ def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
         torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
 
 
-@pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (False, 0, 8),
-                                                    (False, None, 0), (False, None, 6), (False, None, 256)])
+@pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (True, 0, 0), (True, 0, 6), (False, 0, 8),
+                                                    (False, None, 2), (False, None, 12), (False, None, 256)])
 def test_periodic_extend_rejects(in_client, dim, length):
-    """A client section without dim, hom with one, and a length that is 0, no multiple of 4, or over the 128 slots."""
+    """A client section without dim or with a length that is 0 or no multiple of 4, and hom with a dim or with a length
+    that is under n_slots, no power of two, or over the 128 slots."""
     params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, n_slots=4, max_log_qp=MAX_LOG_QP)
     op = HomPeriodicExtend(length, dim)
     sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
@@ -352,6 +353,32 @@ def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding):
     assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected + bias[:, None, None])
 
 
+def _batch_norm_2d(channels):
+    """torch's BatchNorm2d in eval mode, with random statistics, scale and shift."""
+    bn = torch.nn.BatchNorm2d(channels).double().eval()
+    with torch.no_grad():
+        for tensor, (low, high) in ((bn.running_mean, (-1, 1)), (bn.running_var, (0.5, 2)),
+                                    (bn.weight, (0.5, 2)), (bn.bias, (-1, 1))):
+            tensor.uniform_(low, high)
+    return bn
+
+
+def test_batch_norm_clear_matches_torch():
+    """HomBatchNorm with dims (C, 1), on images packed as [C, H * W], is torch's BatchNorm2d."""
+    torch.manual_seed(0)
+    channels, hw = 3, (4, 4)
+    bn = _batch_norm_2d(channels)
+    x = torch.randn(channels, *hw, dtype=torch.float64)
+
+    op = HomBatchNorm((channels, 1)).set_data(
+        bn.running_mean, bn.running_var, bn.weight.detach(), bn.bias.detach(), bn.eps)
+    out = op.forward_clear(x.reshape(channels, -1))
+
+    with torch.no_grad():
+        expected = bn(x[None])[0]
+    assert torch.allclose(out, expected.reshape(channels, -1))
+
+
 @pytest.mark.parametrize("delta", [1.0, 0.25])
 def test_mux_conv_bn_fused_clear_matches_torch(delta):
     """HomMuxConvBnFused folds the batch norm in set_data: in the clear it is torch's
@@ -361,11 +388,7 @@ def test_mux_conv_bn_fused_clear_matches_torch(delta):
     torch.manual_seed(0)
     c_in, c_out, hw = 4, 8, (4, 4)
     conv = torch.nn.Conv2d(c_in, c_out, 3, stride=2, padding=1, bias=False).double()
-    bn = torch.nn.BatchNorm2d(c_out).double().eval()
-    with torch.no_grad():
-        for tensor, (low, high) in ((bn.running_mean, (-1, 1)), (bn.running_var, (0.5, 2)),
-                                    (bn.weight, (0.5, 2)), (bn.bias, (-1, 1))):
-            tensor.uniform_(low, high)
+    bn = _batch_norm_2d(c_out)
     x = torch.randn(c_in, *hw, dtype=torch.float64)
 
     op = HomMuxConvBnFused(tuple(conv.weight.shape), hw, stride=2, padding=1)

@@ -8,7 +8,7 @@ import torch.nn.functional as functional
 
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
-from lattica_build.params.level_and_scale_tracing import infer_optional_modswitch
+from lattica_build.params.level_and_scale_tracing import infer_constant_mul_modswitch
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
 
@@ -106,6 +106,8 @@ class HomConv(HomConvBase):
         bias: Whether this op expects a bias tensor in `set_data`.
         dilation: Spatial dilation `(dh, dw)` or scalar.
         image_hw: Optional input image spatial size hint `(h, w)`.
+        target_output_scale: Optional plaintext scale of the output: the weight is
+            scaled up so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.Conv
@@ -121,6 +123,7 @@ class HomConv(HomConvBase):
         bias: bool = False,
         dilation: Optional[int | Tuple[int, int]] = (1, 1),
         image_hw: Optional[int | Tuple[int, int]] = None,
+        target_output_scale: Optional[int] = None,
     ) -> None:
         super().__init__()
         self.in_channels = in_channels
@@ -128,6 +131,9 @@ class HomConv(HomConvBase):
         self._set_geometry(kernel_size, stride, padding, dilation, image_hw)
         self.groups = groups
         self.bias = bias
+        self.target_output_scale = target_output_scale
+        # set from target_output_scale when the levels are traced
+        self.pt_scale = None
         self.strided = self.stride != (1, 1)
         self.stride_pitch = tuple(s * d for s, d in zip(self.stride, self.dilation))
 
@@ -169,13 +175,7 @@ class HomConv(HomConvBase):
         """Infer post-conv level/scale via optional modswitch policy."""
         # TODO: add with_modswitch and rows_budget parameters to the constructor
         # of HomConv and use them here.
-        return infer_optional_modswitch(
-            hom_params,
-            input,
-            with_modswitch=True,
-            rows_budget=None,
-            op_scale_up=None,
-        )
+        return infer_constant_mul_modswitch(self, hom_params, input, with_modswitch=True)
 
     def set_data(self, *data: torch.Tensor, **kwargs) -> "HomConv":
         """Set convolution weight (and optional bias) tensors with validation."""
@@ -267,6 +267,7 @@ class HomConvBnFused(HomConv):
         groups: int = 1,
         dilation: Optional[int | Tuple[int, int]] = (1, 1),
         image_hw: Optional[int | Tuple[int, int]] = None,
+        target_output_scale: Optional[int] = None,
     ):
         super().__init__(
             in_channels,
@@ -278,6 +279,7 @@ class HomConvBnFused(HomConv):
             bias=True,
             dilation=dilation,
             image_hw=image_hw,
+            target_output_scale=target_output_scale,
         )
 
     def set_data(
