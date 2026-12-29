@@ -61,14 +61,14 @@ def test_default_n_slots_is_the_full_ring_the_input_is_encrypted_in():
     """The small ring's 2^10 slots with a ring switch, and the ring's 2^15 when the same params then serialize a
     pipeline without one."""
     params = _full_ring_params()
-    HomomorphicPipeline(hom=HomRingSwitch(log_n_subring=11), input_shape=(32,)).serialize(params)
+    HomomorphicPipeline(hom=HomRingSwitch(), input_shape=(32,)).serialize(params)
     assert (params.n_slots, params.ring_switch_params.n_slots) == (2 ** 10, 2 ** 10)
     HomomorphicPipeline(hom=HomModSwitch(), input_shape=(32,)).serialize(params)
     assert params.n_slots == 2 ** 15
 
 
 def test_given_n_slots_larger_than_the_small_ring_raises():
-    pipeline = HomomorphicPipeline(hom=HomRingSwitch(log_n_subring=11), input_shape=(32,))
+    pipeline = HomomorphicPipeline(hom=HomRingSwitch(), input_shape=(32,))
     with pytest.raises(ValueError, match="n_slots=32768 is larger than the 1024 available slots"):
         pipeline.serialize(_full_ring_params(n_slots=2 ** 15))
 
@@ -198,13 +198,13 @@ def test_params_take_only_a_preset():
         HomParams(preset=2 ** 13, full_q_list_precision=((60,),), pt_scale=2 ** 30)
 
 
-def test_ring_switch_small_ring_is_the_dense_preset_of_its_size():
-    """The small ring of a ring switch takes the dense preset of its dimension, and one that no preset has raises."""
+def test_ring_switch_small_ring_has_the_ring_switchs_preset():
+    """The small ring's params take the preset given to HomRingSwitch, which refuses a ring size in its place."""
     params = _full_ring_params()
-    HomomorphicPipeline(hom=HomRingSwitch(log_n_subring=11), input_shape=(32,)).serialize(params)
-    assert params.ring_switch_params.preset == SecurityPreset.N11_DENSE
-    with pytest.raises(ValueError, match=r"No preset has a ring of dimension 2\*\*10"):
-        HomomorphicPipeline(hom=HomRingSwitch(log_n_subring=10), input_shape=(32,)).serialize(_full_ring_params())
+    HomomorphicPipeline(hom=HomRingSwitch(SecurityPreset.N12_DENSE), input_shape=(32,)).serialize(params)
+    assert params.ring_switch_params.preset == SecurityPreset.N12_DENSE
+    with pytest.raises(ValueError, match="subring_preset must be a SecurityPreset"):
+        HomRingSwitch(12)
 
 
 @pytest.mark.parametrize("slim_boot, q_list", [

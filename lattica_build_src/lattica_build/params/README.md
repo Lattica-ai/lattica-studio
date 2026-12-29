@@ -64,8 +64,8 @@ deviation 3.2, which is fixed.
 primes of its switch key. A prime counts as its bit size rounded to the nearest integer. The build raises
 `ValueError` when the chain does not fit (see [Decomposition configuration](#decomposition-configuration)).
 
-`HomParams.n`, `sk_hw`, `max_log_qp` and `err_std` read these values. With a ring switch, the small ring is the
-dense preset of its size.
+`HomParams.n`, `sk_hw`, `max_log_qp` and `err_std` read these values. With a ring switch, the small ring has its
+own preset, which `HomRingSwitch` takes as `subring_preset` (`N11_DENSE` by default).
 
 `InsecureRing(log_n=..., sk_hw=..., max_log_qp=...)` takes a preset's place on a ring outside this table. It has no
 security guarantee and is meant for tests on toy rings only.
@@ -234,7 +234,7 @@ Two distinct quantities describe slot capacity:
 
 Leave `n_slots` unset to pack on the full ring. When the pipeline starts with a
 `HomRingSwitch`, the input is encrypted in the small ring, so unset means that
-ring's slots (1024 for the default `log_n_subring=11`), and a larger `n_slots`
+ring's slots (1024 for the default `subring_preset`, `N11_DENSE`), and a larger `n_slots`
 raises `ValueError`.
 
 `HomParams.n_slots` is the sub-ring of the primary encrypted input. Additional

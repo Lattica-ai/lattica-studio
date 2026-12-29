@@ -3,18 +3,16 @@
 from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.params.level_and_scale_tracing import infer_bootstrap
+from lattica_build.params.params import InsecureRing, SecurityPreset
 from lattica_build.serialization.hom_op_pb2 import HomOpType
 
-# The input is encrypted under the 50-bit q_base modulus, and 2**11 is the
-# smallest ring dimension that is secure for it.
-DEFAULT_LOG_N_SUBRING = 11
 
 class HomRingSwitch(HomOp):
     """Base ring-switch operator for subring-packed ciphertexts.
 
     Args:
-        log_n_subring: Log dimension of the subring where the input ciphertext
-            is encrypted. Defaults to the smallest secure subring, 2**11.
+        subring_preset: The preset of the subring where the input ciphertext is encrypted. Defaults to
+            N11_DENSE, the smallest that holds the modulus the input is encrypted under.
         target_output_scale: Optional output plaintext scale override.
     """
 
@@ -22,12 +20,20 @@ class HomRingSwitch(HomOp):
 
     def __init__(
         self,
-        log_n_subring: int = DEFAULT_LOG_N_SUBRING,
+        subring_preset: SecurityPreset | InsecureRing = SecurityPreset.N11_DENSE,
         target_output_scale: int | None = None,
     ) -> None:
         super().__init__()
-        self.log_n_subring = log_n_subring
+        if not isinstance(subring_preset, (SecurityPreset, InsecureRing)):
+            raise ValueError(f"subring_preset must be a SecurityPreset; got {subring_preset!r}.")
+        # The serialized attributes hold the subring's log dimension, not the preset.
+        self._subring_preset = subring_preset
+        self.log_n_subring = subring_preset.log_n
         self.target_output_scale = target_output_scale
+
+    @property
+    def subring_preset(self) -> SecurityPreset | InsecureRing:
+        return self._subring_preset
 
     def infer_output_shape(self, input: HomValue, **kwargs) -> HomValue:
         return input.make_copy()

@@ -87,7 +87,7 @@ def test_slot_client_and_fhe_clear_execution():
     assert torch.equal(_slot_op_clear(HomSumSlots(nb_cols=2), x, 8)[0], x.reshape(4, 2).sum(0))
     assert torch.equal(HomModSwitch()(x), x)
     assert torch.equal(Bootstrap()(x), x)
-    assert torch.equal(HomRingSwitch(10)(x), x)
+    assert torch.equal(HomRingSwitch()(x), x)
     params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4, pt_scale=2**30)
     pipeline = HomomorphicPipeline(client_pre=[Clamp(0, 8)], hom=HomModSwitch(), input_shape=x.shape)
     assert torch.equal(pipeline.forward_clear(x, hom_params=params), x)
@@ -144,8 +144,9 @@ def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
     """Without a length the client fills the small ring's 2^5 slots and hom its own n/2. client_post repeats rows, up
     to more than the ring's slots."""
     x = torch.arange(8.).reshape(2, 4)
+    small_ring = InsecureRing(log_n=6, max_log_qp=TOY_RING.max_log_qp)
     pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
-                                   hom=SequentialHomOp(HomRingSwitch(log_n_subring=6), HomPeriodicExtend()),
+                                   hom=SequentialHomOp(HomRingSwitch(small_ring), HomPeriodicExtend()),
                                    client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(2, 4))
     for log_n in (7, 8):
         ring = InsecureRing(log_n=log_n, sk_hw=64, max_log_qp=TOY_RING.max_log_qp)

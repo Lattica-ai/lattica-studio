@@ -63,17 +63,6 @@ class InsecureRing:
             raise ValueError(f"max_log_qp must be an int >= 1; got {self.max_log_qp!r}.")
 
 
-def dense_ring(preset: Union[SecurityPreset, InsecureRing], log_n: int) -> Union[SecurityPreset, InsecureRing]:
-    """The ring of dimension 2**log_n with a dense secret key that goes with preset: the preset of that ring, or
-    with an InsecureRing another one with its bound."""
-    if isinstance(preset, InsecureRing):
-        return InsecureRing(log_n=log_n, max_log_qp=preset.max_log_qp)
-    for candidate in SecurityPreset:
-        if (candidate.log_n, candidate.sk_hw) == (log_n, 0):
-            return candidate
-    raise ValueError(f"No preset has a ring of dimension 2**{log_n} with a dense secret key.")
-
-
 def resolve_n_slots(n_slots: int | None, internal_n: int) -> int:
     """n_slots checked, None as the full ring (internal_n)."""
     if n_slots is None:

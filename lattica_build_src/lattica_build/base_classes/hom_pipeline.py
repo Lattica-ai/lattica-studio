@@ -26,7 +26,7 @@ from safetensors.torch import load as safetensors_load, save as safetensors_save
 from lattica_build.operators.composite.module_list import ModuleListHomOp
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.params.bootstrapping_params import BootstrappingParams
-from lattica_build.params.params import HomParams, DecompositionType, dense_ring, resolve_n_slots
+from lattica_build.params.params import HomParams, DecompositionType, resolve_n_slots
 
 
 def load_tensors(tensors_bytes: bytes) -> Dict[str, Tensor]:
@@ -343,7 +343,7 @@ class HomomorphicPipeline:
         if ring_switch_input:
             hom_params.ring_switch_params = HomParams(
                 full_q_list_precision=((BootstrappingParams.get_q_base_precision(),),),
-                preset=dense_ring(hom_params.preset, first_op.log_n_subring),
+                preset=first_op.subring_preset,
                 pt_scale=hom_params.pt_scale,
                 decomposition_type=DecompositionType.BV,
                 n_slots=None if hom_params.n_slots_is_default else hom_params.n_slots,
