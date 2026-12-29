@@ -50,6 +50,8 @@ CIFAR10_STD = (0.2023, 0.1994, 0.2010)
 CIFAR10_CLASSES = ('airplane', 'automobile', 'bird', 'cat', 'deer',
                    'dog', 'frog', 'horse', 'ship', 'truck')
 N_CLASSES = len(CIFAR10_CLASSES)
+N_TEST_IMAGES = 10_000
+PROBABILITY_TOLERANCE = 0.01   # max error of a decrypted class probability against the clear run
 
 
 def stem_layout() -> MuxLayout:
@@ -256,16 +258,16 @@ class Pipeline(PipelineWrapper):
         return stem_layout().pack(padded)
 
     def _set_example_pt(self):
-        self._img, self._category = self.load_cifar_sample()
+        self._index = random.randrange(N_TEST_IMAGES)
+        self._img, self._category = self.load_cifar_sample(self._index)
         return self.pack_image(self._img)
 
     def verify_results(self, actual, expected):
-        # actual holds the class probabilities the client's post block computed
+        # Both hold the class probabilities the client's post block computes. The torch model's class is
+        # only printed, because the polynomial ReLU changes the class of about 1.5% of the test images.
         with torch.no_grad():
             model_logits = self._model(self.normalize(self._img).to(torch.float32).unsqueeze(0))[0]
-        fhe_category = CIFAR10_CLASSES[int(actual.argmax())]
-        model_category = CIFAR10_CLASSES[int(model_logits.argmax())]
-        print(f"[resnet20] image category: {self._category}   |   "
-              f"predicted (decrypted): {fhe_category}   |   (torch model): {model_category}")
-        assert fhe_category == model_category, (
-            f"FHE predicted {fhe_category}, the torch model {model_category}")
+        decrypted, clear, model = (CIFAR10_CLASSES[int(scores.argmax())] for scores in (actual, expected, model_logits))
+        print(f"[resnet20] image #{self._index} category: {self._category}   |   predicted (decrypted): {decrypted}   |   "
+              f"(clear run): {clear}   |   (torch model): {model}")
+        torch.testing.assert_close(actual, expected, rtol=0, atol=PROBABILITY_TOLERANCE)
