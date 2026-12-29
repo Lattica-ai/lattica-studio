@@ -108,7 +108,7 @@ class Pipeline(PipelineWrapper):
         The one multiplication needs one key switch: BV digits in base 2^22 give a 4-digit square key.
         A small batch repeats to fill the slots (n_slots).
         """
-        preset = SecurityPreset.N12_DENSE
+        preset = SecurityPreset.N12_UNIFORM_TERNARY
         return HomParams(
             full_q_list_precision=((61,),),
             preset=preset,

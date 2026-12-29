@@ -12,7 +12,7 @@ class HomRingSwitch(HomOp):
 
     Args:
         subring_preset: The preset of the subring where the input ciphertext is encrypted. Defaults to
-            N11_DENSE, the smallest that holds the modulus the input is encrypted under.
+            N11_UNIFORM_TERNARY, the smallest that holds the modulus the input is encrypted under.
         target_output_scale: Optional output plaintext scale override.
     """
 
@@ -20,7 +20,7 @@ class HomRingSwitch(HomOp):
 
     def __init__(
         self,
-        subring_preset: SecurityPreset | InsecureRing = SecurityPreset.N11_DENSE,
+        subring_preset: SecurityPreset | InsecureRing = SecurityPreset.N11_UNIFORM_TERNARY,
         target_output_scale: int | None = None,
     ) -> None:
         super().__init__()

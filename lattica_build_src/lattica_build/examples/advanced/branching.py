@@ -26,7 +26,7 @@ class Pipeline(PipelineWrapper):
     def build_params(self) -> HomParams:
         """Create a compact params set suitable for a local branching quickstart build."""
         return HomParams(
-            preset=SecurityPreset.N16_DENSE,
+            preset=SecurityPreset.N16_UNIFORM_TERNARY,
             full_q_list_precision=((60, 30),) * 10,
             pt_scale=2 ** 30,
             decomposition_type=DecompositionType.HYBRID,

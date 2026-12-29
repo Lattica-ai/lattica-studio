@@ -45,7 +45,7 @@ def test_chain_serves_the_slot_counts_the_pipeline_bootstraps():
     """The input fills the ring's 2^15 slots; HomSumSlots(nb_cols=32) folds them to 32, which the bootstrap sees:
     the chain is built for 32."""
     pipeline = HomomorphicPipeline(hom=SequentialHomOp(HomSumSlots(nb_cols=32), Bootstrap()), input_shape=(2 ** 15,))
-    params = HomParams(preset=SecurityPreset.N16_DENSE, full_q_list_precision=((60,),) * 4, pt_scale=2 ** 40)
+    params = HomParams(preset=SecurityPreset.N16_UNIFORM_TERNARY, full_q_list_precision=((60,),) * 4, pt_scale=2 ** 40)
     pipeline.serialize(params)
     expected = BootstrappingParams.for_slot_counts(params.slim_boot, {32}, n=params.n, hybrid=True)
     values = params.to_dict()
@@ -139,7 +139,8 @@ def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
     words (7 rows for 8 levels), and every row's modulus stays below 2**62 (WORD_LIMIT_BITS), the double angles' and
     the StC's two-prime 62-bit words included."""
     boot = BootstrappingParams.for_slot_counts(False, {2 ** 15}, n=2 ** 16, hybrid=True)
-    params = HomParams(preset=SecurityPreset.N16_DENSE, full_q_list_precision=((60, 30),) * 5, pt_scale=2 ** 30)
+    params = HomParams(preset=SecurityPreset.N16_UNIFORM_TERNARY, full_q_list_precision=((60, 30),) * 5,
+                       pt_scale=2 ** 30)
     params.boot_params = boot
     chain = ModulusChain(params)
     assert len(chain.section_rows["boot_eval"]) == 7
@@ -149,17 +150,21 @@ def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
 
 def test_a_chain_row_wider_than_the_word_limit_is_refused():
     """A 63-bit row, two primes just above 2**31 and 2**32, has a modulus above the kernels' limit of 2**62."""
-    params = HomParams(preset=SecurityPreset.N14_DENSE, full_q_list_precision=((63, 32),), pt_scale=2 ** 30)
+    params = HomParams(preset=SecurityPreset.N14_UNIFORM_TERNARY, full_q_list_precision=((63, 32),), pt_scale=2 ** 30)
     with pytest.raises(ValueError, match="at most 62 bits"):
         ModulusChain(params)
 
 
 @pytest.mark.parametrize("preset, bootstrap, q_list, decomposition_type, expected", [
-    (SecurityPreset.N16_DENSE, True, ((60, 30),) * 5, "hybrid", 14),   # one digit takes up to (1749 + 61) // 122 = 14
-    (SecurityPreset.N15_DENSE, False, ((60,),) * 5, "hybrid", 5),      # 300 bits of q: 300 // 61 + 1 = 5 hold one digit
-    (SecurityPreset.N15_DENSE, False, ((60,),) * 10, "hybrid", 7),     # 600 bits of q: the bound allows 929 // 122 = 7
-    (_toy_ring(10), False, ((60,),) * 10, "hybrid", 10),               # a bound out of reach: 600 // 61 + 1 = 10
-    (SecurityPreset.N15_DENSE, False, ((60,),) * 5, "bv", 0),
+    # one digit takes up to (1749 + 61) // 122 = 14
+    (SecurityPreset.N16_UNIFORM_TERNARY, True, ((60, 30),) * 5, "hybrid", 14),
+    # 300 bits of q: 300 // 61 + 1 = 5 hold one digit
+    (SecurityPreset.N15_UNIFORM_TERNARY, False, ((60,),) * 5, "hybrid", 5),
+    # 600 bits of q: the bound allows (868 + 61) // 122 = 7
+    (SecurityPreset.N15_UNIFORM_TERNARY, False, ((60,),) * 10, "hybrid", 7),
+    # a bound out of reach: 600 // 61 + 1 = 10
+    (_toy_ring(10), False, ((60,),) * 10, "hybrid", 10),
+    (SecurityPreset.N15_UNIFORM_TERNARY, False, ((60,),) * 5, "bv", 0),
 ], ids=["2^16", "short-chain", "long-chain", "loose-bound", "bv"])
 def test_chain_holds_the_special_primes_one_digit_can_take(preset, bootstrap, q_list, decomposition_type, expected):
     """A hybrid chain's special primes: one per 61 bits of its rows plus one, which hold the whole chain in one digit,
@@ -178,7 +183,7 @@ def test_chain_holds_the_special_primes_one_digit_can_take(preset, bootstrap, q_
 def test_chain_longer_than_the_presets_max_log_qp_is_refused(decomposition_type, q_list):
     """The chain refuses a preset whose max_log_qp its rows, and with a hybrid decomposition one special prime,
     exceed."""
-    params = HomParams(preset=SecurityPreset.N13_DENSE, full_q_list_precision=q_list, pt_scale=2 ** 30,
+    params = HomParams(preset=SecurityPreset.N13_UNIFORM_TERNARY, full_q_list_precision=q_list, pt_scale=2 ** 30,
                        decomposition_type=decomposition_type)
     with pytest.raises(ValueError, match="exceed max_log_qp=214"):
         ModulusChain(params)
@@ -201,8 +206,8 @@ def test_params_take_only_a_preset():
 def test_ring_switch_small_ring_has_the_ring_switchs_preset():
     """The small ring's params take the preset given to HomRingSwitch, which refuses a ring size in its place."""
     params = _full_ring_params()
-    HomomorphicPipeline(hom=HomRingSwitch(SecurityPreset.N12_DENSE), input_shape=(32,)).serialize(params)
-    assert params.ring_switch_params.preset == SecurityPreset.N12_DENSE
+    HomomorphicPipeline(hom=HomRingSwitch(SecurityPreset.N12_UNIFORM_TERNARY), input_shape=(32,)).serialize(params)
+    assert params.ring_switch_params.preset == SecurityPreset.N12_UNIFORM_TERNARY
     with pytest.raises(ValueError, match="subring_preset must be a SecurityPreset"):
         HomRingSwitch(12)
 
@@ -216,7 +221,7 @@ def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_b
     pipeline's rows, the StC's and q0, and the pipeline's ops, then the StC, consume theirs before ModRaise. Each
     drop is of the first active row, and each phase consumes exactly its sections' rows."""
     boot = BootstrappingParams.for_slot_counts(slim_boot, {2 ** 15}, n=2 ** 16, hybrid=True)
-    params = HomParams(preset=SecurityPreset.N16_DENSE, full_q_list_precision=q_list, pt_scale=2 ** 30,
+    params = HomParams(preset=SecurityPreset.N16_UNIFORM_TERNARY, full_q_list_precision=q_list, pt_scale=2 ** 30,
                        slim_boot=slim_boot, n_slots=2 ** 15)
     params.boot_params = BootstrappingParams(slim_boot, dft_levels=boot.dft_levels, cts_scale=boot.cts_scale,
                                              lcr_first_cts=False)

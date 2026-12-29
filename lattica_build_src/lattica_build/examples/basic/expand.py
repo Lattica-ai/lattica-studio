@@ -17,7 +17,7 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self) -> HomParams:
         return HomParams(
-            preset=SecurityPreset.N13_DENSE,
+            preset=SecurityPreset.N13_UNIFORM_TERNARY,
             full_q_list_precision=((60,), (60,)),
             pt_scale=2 ** 30,
             n_slots=K,

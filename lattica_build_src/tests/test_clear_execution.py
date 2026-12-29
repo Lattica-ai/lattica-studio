@@ -419,7 +419,7 @@ def test_sum_slots_clear_matches_the_ciphertext():
     32-slot period, so padding and data mix in every sum."""
     x = torch.randn(28, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     pipeline = HomomorphicPipeline(hom=HomSumSlots(nb_cols=4, reduce_output=False), input_shape=(28,))
-    params = HomParams(preset=SecurityPreset.N13_DENSE, full_q_list_precision=((61,), (61, 30)),
+    params = HomParams(preset=SecurityPreset.N13_UNIFORM_TERNARY, full_q_list_precision=((61,), (61, 30)),
                        pt_scale=2 ** 44, n_slots=32)
     graph, _ = pipeline.serialize(params)
     section = json.loads(graph)['pipeline_sections']['hom']

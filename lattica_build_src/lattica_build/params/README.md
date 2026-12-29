@@ -24,7 +24,7 @@ Main fields you will tune:
 
 | Field | Why it matters |
 | --- | --- |
-| `preset` | The ring size `n`, the secret key's hamming weight and the size limit `max_log_qp`, chosen from `SecurityPreset` (see [Security presets](#security-presets)). `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
+| `preset` | The ring size `n`, the secret key's Hamming weight and the size limit `max_log_qp`, chosen from `SecurityPreset` (see [Security presets](#security-presets)). `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
 | `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`; with a ring switch, the small ring's). |
 | `full_q_list_precision` | Level-budget blueprint (rows/cols structure). |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
@@ -45,27 +45,29 @@ declared initially with `HomomorphicPipeline.input_is_complex`.
 ## Security presets
 
 `preset` is one of the members of `SecurityPreset`. Each has 128-bit security with encryption errors of standard
-deviation 3.2, which is fixed.
+deviation 3.2, which is fixed. The bounds are estimated under Heuristic 2 of Tabitha Ogilvie,
+[On the Concrete Hardness Gap Between MLWE and LWE](https://eprint.iacr.org/2026/279), Cryptology ePrint Archive,
+Paper 2026/279.
 
 | Preset | Ring size `n` | Secret key | `max_log_qp` |
 | --- | --- | --- | --- |
-| `N11_DENSE` | 2^11 | dense | 53 |
-| `N12_DENSE` | 2^12 | dense | 106 |
-| `N13_DENSE` | 2^13 | dense | 214 |
-| `N14_DENSE` | 2^14 | dense | 430 |
-| `N15_DENSE` | 2^15 | dense | 868 |
-| `N15_HW1024` | 2^15 | hamming weight 1024 | 851 |
-| `N15_HW192` | 2^15 | hamming weight 192 | 736 |
-| `N16_DENSE` | 2^16 | dense | 1749 |
-| `N16_HW1024` | 2^16 | hamming weight 1024 | 1707 |
-| `N16_HW192` | 2^16 | hamming weight 192 | 1475 |
+| `N11_UNIFORM_TERNARY` | 2^11 | uniform ternary | 53 |
+| `N12_UNIFORM_TERNARY` | 2^12 | uniform ternary | 106 |
+| `N13_UNIFORM_TERNARY` | 2^13 | uniform ternary | 214 |
+| `N14_UNIFORM_TERNARY` | 2^14 | uniform ternary | 430 |
+| `N15_UNIFORM_TERNARY` | 2^15 | uniform ternary | 868 |
+| `N15_HW1024` | 2^15 | Hamming weight 1024 | 851 |
+| `N15_HW192` | 2^15 | Hamming weight 192 | 736 |
+| `N16_UNIFORM_TERNARY` | 2^16 | uniform ternary | 1749 |
+| `N16_HW1024` | 2^16 | Hamming weight 1024 | 1707 |
+| `N16_HW192` | 2^16 | Hamming weight 192 | 1475 |
 
 `max_log_qp` is the most bits of QP a key or a ciphertext may have: the primes of a level together with the special
 primes of its switch key. A prime counts as its bit size rounded to the nearest integer. The build raises
 `ValueError` when the chain does not fit (see [Decomposition configuration](#decomposition-configuration)).
 
 `HomParams.n`, `sk_hw`, `max_log_qp` and `err_std` read these values. With a ring switch, the small ring has its
-own preset, which `HomRingSwitch` takes as `subring_preset` (`N11_DENSE` by default).
+own preset, which `HomRingSwitch` takes as `subring_preset` (`N11_UNIFORM_TERNARY` by default).
 
 `InsecureRing(log_n=..., sk_hw=..., max_log_qp=...)` takes a preset's place on a ring outside this table. It has no
 security guarantee and is meant for tests on toy rings only.
@@ -234,7 +236,7 @@ Two distinct quantities describe slot capacity:
 
 Leave `n_slots` unset to pack on the full ring. When the pipeline starts with a
 `HomRingSwitch`, the input is encrypted in the small ring, so unset means that
-ring's slots (1024 for the default `subring_preset`, `N11_DENSE`), and a larger `n_slots`
+ring's slots (1024 for the default `subring_preset`, `N11_UNIFORM_TERNARY`), and a larger `n_slots`
 raises `ValueError`.
 
 `HomParams.n_slots` is the sub-ring of the primary encrypted input. Additional

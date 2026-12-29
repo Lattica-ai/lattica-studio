@@ -26,17 +26,18 @@ ERR_STD = 3.2
 class SecurityPreset(enum.Enum):
     """The rings a model can use. Each has 128-bit security with errors of standard deviation ERR_STD.
 
-    A preset holds log_n (the ring dimension is 2**log_n), sk_hw (the hamming weight of the secret key, 0 for a
-    dense one) and max_log_qp, the most bits of QP a key or a ciphertext may have: the primes of a level together
-    with the special primes of its switch key. A prime counts as its bit size rounded to the nearest integer."""
-    N11_DENSE = (11, 0, 53)
-    N12_DENSE = (12, 0, 106)
-    N13_DENSE = (13, 0, 214)
-    N14_DENSE = (14, 0, 430)
-    N15_DENSE = (15, 0, 868)
+    A preset holds log_n (the ring dimension is 2**log_n), sk_hw (the Hamming weight of the secret key, 0 for a
+    uniform ternary one) and max_log_qp, the most bits of QP a key or a ciphertext may have: the primes of a level
+    together with the special primes of its switch key. A prime counts as its bit size rounded to the nearest
+    integer."""
+    N11_UNIFORM_TERNARY = (11, 0, 53)
+    N12_UNIFORM_TERNARY = (12, 0, 106)
+    N13_UNIFORM_TERNARY = (13, 0, 214)
+    N14_UNIFORM_TERNARY = (14, 0, 430)
+    N15_UNIFORM_TERNARY = (15, 0, 868)
     N15_HW1024 = (15, 1024, 851)
     N15_HW192 = (15, 192, 736)
-    N16_DENSE = (16, 0, 1749)
+    N16_UNIFORM_TERNARY = (16, 0, 1749)
     N16_HW1024 = (16, 1024, 1707)
     N16_HW192 = (16, 192, 1475)
 
@@ -76,7 +77,7 @@ def resolve_n_slots(n_slots: int | None, internal_n: int) -> int:
 
 @dataclass(kw_only=True)
 class HomParams:
-    # The ring, the secret key's hamming weight and the bound on QP: n, sk_hw and max_log_qp read them.
+    # The ring, the secret key's Hamming weight and the bound on QP: n, sk_hw and max_log_qp read them.
     preset: Union[SecurityPreset, InsecureRing]
     full_q_list_precision: QListNorm
     pt_scale: int
