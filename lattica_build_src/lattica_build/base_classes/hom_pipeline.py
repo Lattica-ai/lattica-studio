@@ -135,6 +135,9 @@ class HomomorphicPipeline:
     def set_data(self, name: str | int | tuple[int, ...] | None, *data: Tensor, section: PipeSec = PipeSec.HOM) -> None:
         self._get_pipe_section(section).set_data(*data, name=name)
 
+    # Subclasses can supply additional clear implementations for their homomorphic section.
+    _clear_leaves = None
+
     def forward_clear(self, *inputs, hom_params=None, artifact=None, **named_inputs):
         """Run the complete pipeline on clear torch tensors: its traced graph is run, so each op computes on its
         input's traced layout and the result matches the ciphertext's.
@@ -194,7 +197,8 @@ class HomomorphicPipeline:
             data = tuple(tensors[ref] for ref in node['data_ref'])
             return data[0] if len(data) == 1 else data
 
-        return run_clear_graph(graph, values[0], dict(zip(input_names[1:], values[1:])), resolve_data)
+        return run_clear_graph(graph, values[0], dict(zip(input_names[1:], values[1:])), resolve_data,
+                               extra_leaves=self._clear_leaves)
 
     def add_client_preprocessing_data(self, binary_data: bytes) -> None:
         self.client_preprocessing_data = binary_data
@@ -336,7 +340,7 @@ class HomomorphicPipeline:
             "full_active_cols": mod_chain.full_active_cols.tolist(),
         }
 
-    def serialize(self, hom_params) -> Tuple[bytes, bytes]:
+    def _plan_modulus_chain(self, hom_params: HomParams) -> None:
         leaves = self.get_leaf_ops(sections=(PipeSec.HOM,))
         first_op = leaves[0] if leaves else None
         ring_switch_input = first_op is not None and first_op.OP_TYPE == HomOpType.RingSwitch
@@ -364,6 +368,8 @@ class HomomorphicPipeline:
                 special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()))
         hom_params.mod_chain = ModulusChain(hom_params)
 
+    def serialize(self, hom_params) -> Tuple[bytes, bytes]:
+        self._plan_modulus_chain(hom_params)
         tensors = {}
         attributes_dict = {
             "input_is_complex":              self.input_is_complex,

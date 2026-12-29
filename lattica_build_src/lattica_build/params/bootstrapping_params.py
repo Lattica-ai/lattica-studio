@@ -96,6 +96,10 @@ LCR_STC_SCALE = 31
 
 class BootstrappingParams:
 
+    _configuration = BOOT_CONFIGURATION
+    _slot_params = BOOT_PARAMS_PER_N_SLOTS
+    lcr_min_special_bits = LCR_MIN_SPECIAL_BITS
+
     @staticmethod
     def get_q_list_precision(scale: int, levels: int):
         if scale < 25 or scale > 62:
@@ -108,10 +112,10 @@ class BootstrappingParams:
             return tuple((2 * scale, scale,) for _ in range(half_levels)) + tuple((scale,) for _ in range(extra_level))
         return tuple((scale,) for _ in range(levels))
 
-    @staticmethod
-    def get_q_base_precision() -> int:
+    @classmethod
+    def get_q_base_precision(cls) -> int:
         """Size of q0, the ModRaise base modulus: the EvalMod prime size."""
-        return BOOT_CONFIGURATION['eval_mod_scale']
+        return cls._configuration['eval_mod_scale']
     
     @classmethod
     def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int,
@@ -137,7 +141,7 @@ class BootstrappingParams:
         dft_levels = max(len(entry.dft_split) for entry in entries)
         cts_scale = max(entry.cts_scale for entry in entries)
         params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale)
-        if special_bits <= LCR_MIN_SPECIAL_BITS or dft_levels == 1:
+        if special_bits <= cls.lcr_min_special_bits or dft_levels == 1:
             return params
         for n_slots in slot_counts:
             split = params.dft_split(n_slots)
@@ -146,12 +150,12 @@ class BootstrappingParams:
                 return params
         return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True)
 
-    @staticmethod
-    def _n_slots_entry(n_slots: int) -> SlotCountParams:
+    @classmethod
+    def _n_slots_entry(cls, n_slots: int) -> SlotCountParams:
         log_n_slots = n_slots.bit_length() - 1
-        if log_n_slots not in BOOT_PARAMS_PER_N_SLOTS:
+        if log_n_slots not in cls._slot_params:
             raise ValueError(f"no bootstrap parameters for {n_slots} slots")
-        return BOOT_PARAMS_PER_N_SLOTS[log_n_slots]
+        return cls._slot_params[log_n_slots]
 
     def dft_split(self, n_slots: int) -> tuple[int, ...]:
         """The StC split (component sizes, stage 0 first; CtS takes it reversed) of a bootstrap of n_slots slots.
@@ -190,7 +194,7 @@ class BootstrappingParams:
         else its slot count's (fewer slots take more), the level-conserving one on a chain with the double-angle
         words."""
         if self.slim_boot:
-            return BOOT_CONFIGURATION['log_delta_slim']
+            return self._configuration['log_delta_slim']
         entry = self._n_slots_entry(n_slots)
         return entry.log_delta if self.double_angle_rows is None else entry.lcr_log_delta
 
@@ -218,24 +222,24 @@ class BootstrappingParams:
                     f"(HomParams.to_dict records it); for params built directly, for_slot_counts with the slot counts "
                     f"they bootstrap gives it.")
         self.slim_boot = slim_boot
-        self.stc_scale = BOOT_CONFIGURATION['stc_scale']
-        self.eval_mod_scale = BOOT_CONFIGURATION['eval_mod_scale']
+        self.stc_scale = self._configuration['stc_scale']
+        self.eval_mod_scale = self._configuration['eval_mod_scale']
         self.cts_scale = cts_scale
-        self.n_double_angle = BOOT_CONFIGURATION['n_double_angle']
-        self.subsum_max_stage_size = BOOT_CONFIGURATION['subsum_max_stage_size']
-        self.baby_giant_ratio = BOOT_CONFIGURATION['baby_giant_ratio']
-        self.arcsine_correction = BOOT_CONFIGURATION['n_arcsine_levels'] > 0
+        self.n_double_angle = self._configuration['n_double_angle']
+        self.subsum_max_stage_size = self._configuration['subsum_max_stage_size']
+        self.baby_giant_ratio = self._configuration['baby_giant_ratio']
+        self.arcsine_correction = self._configuration['n_arcsine_levels'] > 0
 
         self.dft_levels = dft_levels
         self.lcr_first_cts = lcr_first_cts
-        self.n_cosine_levels = BOOT_CONFIGURATION['n_cosine_levels']
-        self.n_arcsine_levels = BOOT_CONFIGURATION['n_arcsine_levels']
+        self.n_cosine_levels = self._configuration['n_cosine_levels']
+        self.n_arcsine_levels = self._configuration['n_arcsine_levels']
         self.cts_q_list_precision = self.get_q_list_precision(self.cts_scale, self.dft_levels - self.lcr_first_cts)
         # The double-angle words need every slot count's exit scale. A chain's DFT level count is its slot
         # counts' split length, and only the 4-level splits (2**12 to 2**15 slots, the production ones) have exits:
         # the chains of the shorter splits keep one EvalMod row per level.
         if self.lcr_first_cts and not self.slim_boot and all(
-                entry.exit_scale is not None for entry in BOOT_PARAMS_PER_N_SLOTS.values()
+                entry.exit_scale is not None for entry in self._slot_params.values()
                 if len(entry.dft_split) == dft_levels):
             self.stc_scale = LCR_STC_SCALE
             self.eval_mod_q_list_precision = LCR_EVAL_MOD_ROWS
@@ -244,8 +248,8 @@ class BootstrappingParams:
             self.eval_mod_q_list_precision = self.get_q_list_precision(self.eval_mod_scale, self.n_cosine_levels + self.n_double_angle + self.n_arcsine_levels)
             self.double_angle_rows = None
         self.stc_q_list_precision = self.get_q_list_precision(self.stc_scale, self.dft_levels)
-        self.k = BOOT_CONFIGURATION['k']
-        self.sparse_secret_hw = BOOT_CONFIGURATION['sparse_secret_hw']
+        self.k = self._configuration['k']
+        self.sparse_secret_hw = self._configuration['sparse_secret_hw']
         self.q_list_precision = self.cts_q_list_precision +  self.eval_mod_q_list_precision + self.stc_q_list_precision
         self.q_base_precision = self.get_q_base_precision()
         self.modulus = sum(row[0] for row in self.q_list_precision) + self.q_base_precision

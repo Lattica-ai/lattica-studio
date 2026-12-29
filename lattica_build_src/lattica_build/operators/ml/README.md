@@ -33,6 +33,8 @@ This folder contains model-oriented operators used to build encrypted inference 
 - `keep_gap=True` (square stride, `C_out = stride * C_in`): a strided `HomMuxConv` keeps the gap its stride opens
   instead of compacting the output. Far fewer rotations, but the map keeps the input's period, which slows the
   `n_slots`-dependent ops after it.
+- `HomMuxConv` supports grouped convolutions. As in PyTorch, `groups` divides both channel counts and the
+  kernel shape is `(C_out, C_in / groups, kh, kw)`.
 
 ## Parameterization notes
 

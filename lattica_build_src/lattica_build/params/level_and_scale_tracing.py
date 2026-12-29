@@ -164,6 +164,10 @@ def apply_drop_config(
             new_cols[relative_row][col] = 0
         new_rows = input.active_rows
 
+    if not any(map(any, new_cols)):
+        raise ValueError(f"the chain has no level left: this level drop would leave the ciphertext no prime. "
+                         f"{input.active_rows=}, {input.active_cols=}")
+
     new_scale = Decimal(input.pt_scale) / Decimal(scale_down_by)
 
     return input.make_copy(

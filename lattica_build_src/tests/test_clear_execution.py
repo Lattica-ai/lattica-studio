@@ -45,6 +45,19 @@ from lattica_build.params.shape_tracing import has_zero_padding
 from lattica_build.serialization.clear_execution import run_clear_section
 
 
+def test_clear_leaf_extensions_are_scoped_to_one_call():
+    class Extra(HomOp):
+        def forward_clear(self, x):
+            return x + 1
+
+    node = {"op": -1, "op_attrs": {}}
+    x = torch.ones(1)
+    result = run_clear_section(node, [x], lambda _: None, extra_leaves={-1: Extra})
+    torch.testing.assert_close(result, x + 1)
+    with pytest.raises(KeyError):
+        run_clear_section(node, [x], lambda _: None)
+
+
 def _slot_op_clear(op, x, n_slots):
     """Clear execution of the slot operator `op` on `x` in a traced pipeline (a slot operator runs in clear only
     there), the slot axis of `x` holding n_slots values. Returns the result and the ring size internal_n."""
@@ -174,10 +187,11 @@ def test_serialized_clear_execution_expands_to_ring_size():
 
 
 def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
-    """Expand feeds a MatMul whose data is one block of internal_n records."""
+    """Expand feeds a MatMul whose data is one block of internal_n records. Expand takes log2(8) = 3 levels and the
+    MatMul one, so the chain has 5 primes: the output keeps the last."""
     from lattica_build.operators.ml.h_mat_mul import HomMatMul
 
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
+    params = HomParams(n=256, full_q_list_precision=((60,),) * 5,
                        pt_scale=2**30, num_special_primes=1, n_slots=8)
     db = torch.randn(1, params.internal_n, 8, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     matmul = HomMatMul(dims=tuple(db.shape), mul_axis=-1)
@@ -273,6 +287,32 @@ def test_convolution_clear_groups_dilation_and_bias():
     torch.testing.assert_close(op(image.flatten(1)), expected.flatten(1))
 
 
+@pytest.mark.parametrize("delta", [1.0, 0.25, "per channel"])
+def test_conv_bn_fused_clear_matches_torch(delta):
+    """HomConvBnFused folds the batch norm in set_data: in the clear it is torch's conv then BatchNorm2d, times delta,
+    one number or one per output channel."""
+    from lattica_build.operators.ml.h_conv import HomConvBnFused
+
+    torch.manual_seed(0)
+    c_in, c_out, hw = 4, 8, (4, 4)
+    conv = torch.nn.Conv2d(c_in, c_out, 3, padding=1, bias=False).double()
+    bn = torch.nn.BatchNorm2d(c_out).double().eval()
+    with torch.no_grad():
+        for tensor, (low, high) in ((bn.running_mean, (-1, 1)), (bn.running_var, (0.5, 2)),
+                                    (bn.weight, (0.5, 2)), (bn.bias, (-1, 1))):
+            tensor.uniform_(low, high)
+    if delta == "per channel":
+        delta = torch.linspace(0.25, 2, c_out, dtype=torch.float64)
+    x = torch.randn(c_in, *hw, dtype=torch.float64)
+
+    op = HomConvBnFused(c_in, c_out, 3, stride=1, padding=1, image_hw=hw)
+    op.set_data(conv.weight.detach(), None, bn.running_mean, bn.running_var,
+                bn.weight.detach(), bn.bias.detach(), bn.eps, delta)
+
+    with torch.no_grad():
+        expected = torch.as_tensor(delta)[..., None, None] * bn(conv(x[None]))[0]
+    torch.testing.assert_close(op(x.flatten(1)), expected.flatten(1))
+
 def test_polynomial_clear_prepends_coefficient_batch_dimensions():
     x = torch.tensor([[0., .25], [.5, 1.]], dtype=torch.float64)
     # Chebyshev coefficients, lowest degree first, of x and 2*x**2 - 1.
@@ -322,29 +362,31 @@ def test_composites_and_pipeline_clear_execution():
     assert torch.equal(pipeline.forward_clear(x, hom_params=params), expected)
 
 
-@pytest.mark.parametrize("c_in,c_out,hw,kernel,stride,padding", [
-    (4, 4, (4, 4), 3, 1, 1),     # same layout
-    (4, 8, (4, 4), 3, 2, 1),     # strided, re-interleaved to 8 channels
-    (8, 10, (1, 1), 1, 1, 0),    # the FC head: 10 channels in 16 slots
+@pytest.mark.parametrize("c_in,c_out,hw,kernel,stride,padding,groups", [
+    (4, 4, (4, 4), 3, 1, 1, 1),     # same layout
+    (4, 8, (4, 4), 3, 2, 1, 1),     # strided, re-interleaved to 8 channels
+    (8, 10, (1, 1), 1, 1, 0, 1),    # the FC head: 10 channels in 16 slots
+    (4, 8, (4, 4), 3, 1, 1, 2),     # two groups, each from 2 channels to 4
+    (4, 4, (4, 4), 3, 1, 1, 4),     # depthwise
 ])
-def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding):
+def test_mux_conv_clear_matches_torch(c_in, c_out, hw, kernel, stride, padding, groups):
     """HomMuxConv in the clear: unpack, conv2d, pack into the output layout."""
     from lattica_build.operators.ml.h_mux_conv import HomMuxConv, MuxLayout
 
     torch.manual_seed(0)
     x = torch.randn(c_in, *hw, dtype=torch.float64)
-    weight = torch.randn(c_out, c_in, kernel, kernel, dtype=torch.float64)
+    weight = torch.randn(c_out, c_in // groups, kernel, kernel, dtype=torch.float64)
     bias = torch.randn(c_out, dtype=torch.float64)
-    conv = HomMuxConv((c_out, c_in, kernel, kernel), hw, stride=stride, padding=padding)
+    conv = HomMuxConv(weight.shape, hw, stride=stride, padding=padding, groups=groups)
     conv.set_data(weight)
     vec = MuxLayout(c_in, *hw).pack(x)
 
-    expected = torch.nn.functional.conv2d(x[None], weight, stride=stride, padding=padding)[0]
+    expected = torch.nn.functional.conv2d(x[None], weight, stride=stride, padding=padding, groups=groups)[0]
     out = conv.forward_clear(vec)
     assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected)
     assert int((out != 0).sum()) <= expected.numel()
 
-    conv_bias = HomMuxConv((c_out, c_in, kernel, kernel), hw, stride=stride, padding=padding, bias=True)
+    conv_bias = HomMuxConv(weight.shape, hw, stride=stride, padding=padding, bias=True, groups=groups)
     conv_bias.set_data(weight, bias)
     out = conv_bias.forward_clear(vec)
     assert torch.allclose(out[MuxLayout(c_out, *conv.output_hw).slot_map()], expected + bias[:, None, None])
@@ -750,6 +792,15 @@ def test_mux_conv_clear_convolves_both_halves_of_complex_slots(stride):
     halves = HomSplitRealImag()(conv(packed))
     expected = torch.nn.functional.conv2d(maps, weight, stride=stride, padding=1)
     torch.testing.assert_close(out_layout.unpack(halves), 2 * expected)
+
+
+def test_convs_refuse_groups_that_do_not_divide_their_channels():
+    from lattica_build.operators.ml.h_mux_conv import HomMuxConv
+
+    with pytest.raises(ValueError, match="groups must be a positive int that divides 4 channels; got 3"):
+        HomMuxConv((4, 1, 3, 3), (4, 4), padding=1, groups=3)
+    with pytest.raises(ValueError, match="groups must be a positive int that divides 3 and 4 channels; got 3"):
+        HomConv(3, 4, kernel_size=3, stride=1, padding=1, groups=3)
 
 
 def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
