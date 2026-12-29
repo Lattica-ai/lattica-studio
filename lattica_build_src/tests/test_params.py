@@ -41,13 +41,20 @@ def _toy_ring(log_n: int, sk_hw: int = 0) -> InsecureRing:
     return InsecureRing(log_n=log_n, sk_hw=sk_hw, max_log_qp=10 ** 4)
 
 
+def _boot_params(params: HomParams, slot_counts, hybrid: bool = True) -> BootstrappingParams:
+    """The bootstrap chain for_slot_counts gives these params' pipeline rows and bound."""
+    return BootstrappingParams.for_slot_counts(
+        params.slim_boot, slot_counts, n=params.n, hybrid=hybrid,
+        full_q_list_precision=params.full_q_list_precision, max_log_qp=params.max_log_qp)
+
+
 def test_chain_serves_the_slot_counts_the_pipeline_bootstraps():
     """The input fills the ring's 2^15 slots; HomSumSlots(nb_cols=32) folds them to 32, which the bootstrap sees:
     the chain is built for 32."""
     pipeline = HomomorphicPipeline(hom=SequentialHomOp(HomSumSlots(nb_cols=32), Bootstrap()), input_shape=(2 ** 15,))
     params = HomParams(preset=SecurityPreset.N16_UNIFORM_TERNARY, full_q_list_precision=((60,),) * 4, pt_scale=2 ** 40)
     pipeline.serialize(params)
-    expected = BootstrappingParams.for_slot_counts(params.slim_boot, {32}, n=params.n, hybrid=True)
+    expected = _boot_params(params, {32})
     values = params.to_dict()
     assert (values["boot_dft_levels"], values["boot_cts_scale"]) == (expected.dft_levels, expected.cts_scale)
 
@@ -123,12 +130,12 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     """for_slot_counts drops one CtS prime only if the decomposition is hybrid, every slot count's split has the
     chain's number of DFT levels, and every slot count's first CtS level has at most LCR_MAX_TERMS terms (its
     diagonals times the SubSum trace's rotations). to_dict carries the choice."""
-    plain = BootstrappingParams.for_slot_counts(False, slot_counts, n=n, hybrid=False)
-    boot = BootstrappingParams.for_slot_counts(False, slot_counts, n=n, hybrid=True)
-    assert boot.lcr_first_cts == lcr and not plain.lcr_first_cts
-    assert len(boot.cts_q_list_precision) == len(plain.cts_q_list_precision) - int(lcr)
     params = HomParams(preset=_toy_ring(n.bit_length() - 1), full_q_list_precision=((30,),) + ((60, 30),) * 3,
                        pt_scale=2 ** 30, n_slots=min(slot_counts))
+    plain = _boot_params(params, slot_counts, hybrid=False)
+    boot = _boot_params(params, slot_counts)
+    assert boot.lcr_first_cts == lcr and not plain.lcr_first_cts
+    assert len(boot.cts_q_list_precision) == len(plain.cts_q_list_precision) - int(lcr)
     params.boot_params = boot
     d = params.to_dict()
     assert d["boot_lcr_first_cts"] == lcr
@@ -154,10 +161,9 @@ def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
     """The 2**15-slot level-conserving chain: the three double angles drop the primes of EvalMod's last two
     words (7 rows for 8 levels), and every row's modulus stays below 2**62 (WORD_LIMIT_BITS), the double angles' and
     the StC's two-prime 62-bit words included."""
-    boot = BootstrappingParams.for_slot_counts(False, {2 ** 15}, n=2 ** 16, hybrid=True)
     params = HomParams(preset=SecurityPreset.N16_UNIFORM_TERNARY, full_q_list_precision=((60, 30),) * 5,
                        pt_scale=2 ** 30)
-    params.boot_params = boot
+    params.boot_params = _boot_params(params, {2 ** 15})
     chain = ModulusChain(params)
     assert len(chain.section_rows["boot_eval"]) == 7
     assert all(math.prod(primes) < 2 ** 62 for primes in chain.factors_per_row)
@@ -188,7 +194,7 @@ def test_chain_holds_the_special_primes_one_digit_can_take(preset, bootstrap, q_
     params = HomParams(preset=preset, full_q_list_precision=q_list, pt_scale=2 ** 30,
                        decomposition_type=decomposition_type)
     if bootstrap:
-        params.boot_params = BootstrappingParams.for_slot_counts(False, {2 ** 15}, n=params.n, hybrid=True)
+        params.boot_params = _boot_params(params, {2 ** 15})
     assert len(ModulusChain(params).section_rows["special_primes"]) == expected
 
 
@@ -236,9 +242,9 @@ def test_every_rescale_of_a_bootstrap_and_after_it_drops_the_leading_limb(slim_b
     CtS, EvalMod and StC rescale within their own rows, then the pipeline's ops within any. SLIM's input holds the
     pipeline's rows, the StC's and q0, and the pipeline's ops, then the StC, consume theirs before ModRaise. Each
     drop is of the first active row, and each phase consumes exactly its sections' rows."""
-    boot = BootstrappingParams.for_slot_counts(slim_boot, {2 ** 15}, n=2 ** 16, hybrid=True)
     params = HomParams(preset=SecurityPreset.N16_UNIFORM_TERNARY, full_q_list_precision=q_list, pt_scale=2 ** 30,
                        slim_boot=slim_boot, n_slots=2 ** 15)
+    boot = _boot_params(params, {2 ** 15})
     params.boot_params = BootstrappingParams(slim_boot, dft_levels=boot.dft_levels, cts_scale=boot.cts_scale,
                                              lcr_first_cts=False)
     mod_chain = params.mod_chain = ModulusChain(params)
