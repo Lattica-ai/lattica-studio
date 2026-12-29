@@ -15,7 +15,7 @@ from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.polynomials.h_square import HomSquare
 from lattica_build.operators.shape.h_reshape import HomReshape
-from lattica_build.params.params import DecompositionType, HomParams
+from lattica_build.params.params import DecompositionType, HomParams, SecurityPreset
 
 IMAGE_SIZE, CROP, POOL = 28, 20, 2
 MEAN, STD = 0.1307, 0.3081    # of the MNIST training set
@@ -108,14 +108,14 @@ class Pipeline(PipelineWrapper):
         The one multiplication needs one key switch: BV digits in base 2^22 give a 4-digit square key.
         A small batch repeats to fill the slots (n_slots).
         """
-        n = 2 ** 12
+        preset = SecurityPreset.N12_DENSE
         return HomParams(
             full_q_list_precision=((61,),),
-            n=n,
+            preset=preset,
             pt_scale=INPUT_SCALE,
             decomposition_type=DecompositionType.BV,
             bv_gadget_bits=22,
-            n_slots=min(n // 2, 2 ** (self.batch_size - 1).bit_length()),
+            n_slots=min(2 ** (preset.log_n - 1), 2 ** (self.batch_size - 1).bit_length()),
         )
 
     def _set_example_pt(self) -> torch.Tensor:

@@ -1,7 +1,7 @@
 import torch
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 MATRIX_DIMS = (16, 128, 1)
 INPUT_SHAPE = (128, 512)
 from lattica_build.base_classes.pipeline_wrapper import PipelineWrapper
@@ -18,8 +18,7 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self) -> HomParams:
         return HomParams(
-            n=2 ** 13,
+            preset=SecurityPreset.N13_DENSE,
             full_q_list_precision=((61,), (61,)),
             pt_scale=2 ** 32,
-            max_log_qp=183,
         )

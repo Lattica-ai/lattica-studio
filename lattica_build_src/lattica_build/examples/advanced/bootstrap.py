@@ -4,10 +4,9 @@ from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 from lattica_build.base_classes.pipeline_wrapper import PipelineWrapper
 
-LOG_N = 16
 N_SLOTS = 2 ** 15
 INPUT_SCALE = 2 ** 40
 
@@ -25,7 +24,7 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self) -> HomParams:
         return HomParams(
-            n=2 ** LOG_N,
+            preset=SecurityPreset.N16_HW1024,
             n_slots=N_SLOTS,
             full_q_list_precision=(
                 (60,),
@@ -37,10 +36,7 @@ class Pipeline(PipelineWrapper):
                 (60,),
             ),
             pt_scale=INPUT_SCALE,
-            err_std=3.19,
-            sk_hw=1024,
             num_init_rows=0,
-            max_log_qp=1683,
         )
 
     def verify_results(self, actual: torch.Tensor, expected: torch.Tensor) -> None:

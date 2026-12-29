@@ -38,7 +38,8 @@ artifact path, graph size, tensor size, and zip members.
 
 ### Basic operators and composition
 
-These examples use an explicit ring degree of `n=2**13`.
+These examples use the preset `SecurityPreset.N13_DENSE`, except `rotate_sum_elementwise` (`N12_DENSE`) and
+`ring_switch` (`N15_HW1024`), whose bootstrap chain needs a larger ring.
 Their module names begin with `lattica_build.examples.basic`.
 
 | Module | Demonstrates |

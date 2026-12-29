@@ -40,19 +40,19 @@ from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
 from lattica_build.operators.slots.h_rotate_sum_elementwise import HomRotateSumElementwise
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, InsecureRing, SecurityPreset
 from lattica_build.params.shape_tracing import has_zero_padding
 from lattica_build.serialization.clear_execution import run_clear_section
 
-# The tests on toy rings give the switch keys a size bound that no chain here reaches.
-MAX_LOG_QP = 10 ** 4
+# A toy ring whose size bound no chain here reaches.
+TOY_RING = InsecureRing(log_n=8, max_log_qp=10 ** 4)
 
 
 def _slot_op_clear(op, x, n_slots):
     """Clear execution of the slot operator `op` on `x` in a traced pipeline (a slot operator runs in clear only
     there), the slot axis of `x` holding n_slots values. Returns the result and the ring size internal_n."""
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
-                       pt_scale=2**30, n_slots=n_slots, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, n_slots=n_slots)
     pipeline = HomomorphicPipeline(hom=op, input_shape=tuple(x.shape))
     return pipeline.forward_clear(x, hom_params=params), params.internal_n
 
@@ -88,7 +88,7 @@ def test_slot_client_and_fhe_clear_execution():
     assert torch.equal(HomModSwitch()(x), x)
     assert torch.equal(Bootstrap()(x), x)
     assert torch.equal(HomRingSwitch(10)(x), x)
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4, pt_scale=2**30)
     pipeline = HomomorphicPipeline(client_pre=[Clamp(0, 8)], hom=HomModSwitch(), input_shape=x.shape)
     assert torch.equal(pipeline.forward_clear(x, hom_params=params), x)
 
@@ -147,9 +147,10 @@ def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
     pipeline = HomomorphicPipeline(client_pre=[HomPeriodicExtend(dim=1)],
                                    hom=SequentialHomOp(HomRingSwitch(log_n_subring=6), HomPeriodicExtend()),
                                    client_post=[HomPeriodicExtend(256, dim=0)], input_shape=(2, 4))
-    for n in (2**7, 2**8):
-        params = HomParams(n=n, full_q_list_precision=((60, 30),), pt_scale=2**30, sk_hw=64, max_log_qp=MAX_LOG_QP)
-        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, n // 8))
+    for log_n in (7, 8):
+        ring = InsecureRing(log_n=log_n, sk_hw=64, max_log_qp=TOY_RING.max_log_qp)
+        params = HomParams(preset=ring, full_q_list_precision=((60, 30),), pt_scale=2**30)
+        torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), x.repeat(128, 2 ** log_n // 8))
 
 
 @pytest.mark.parametrize('in_client, dim, length', [(True, None, 8), (True, 0, 0), (True, 0, 6), (False, 0, 8),
@@ -157,7 +158,7 @@ def test_periodic_extend_fills_each_ring_and_repeats_dim_in_client_sections():
 def test_periodic_extend_rejects(in_client, dim, length):
     """A client section without dim or with a length that is 0 or no multiple of 4, and hom with a dim or with a length
     that is under n_slots, no power of two, or over the 128 slots."""
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, n_slots=4, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4, pt_scale=2**30, n_slots=4)
     op = HomPeriodicExtend(length, dim)
     sections = dict(client_pre=[op], hom=HomModSwitch()) if in_client else dict(hom=op)
     with pytest.raises(ValueError, match='PeriodicExtend'):
@@ -167,8 +168,8 @@ def test_periodic_extend_rejects(in_client, dim, length):
 def test_serialized_clear_execution_expands_to_ring_size():
     """Each extracted value fills a whole ciphertext: internal_n slots, like the decrypted output."""
     pipeline = HomomorphicPipeline(hom=HomExpand(expand_axis=1), input_shape=(8,))
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
-                       pt_scale=2**30, n_slots=8, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, n_slots=8)
     graph, _ = pipeline.serialize(params)
     section = json.loads(graph)['pipeline_sections']['hom']
     x = torch.arange(8.)
@@ -180,8 +181,8 @@ def test_expand_then_matmul_clear_matches_the_ciphertext_layout():
     """Expand feeds a MatMul whose data is one block of internal_n records."""
     from lattica_build.operators.ml.h_mat_mul import HomMatMul
 
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
-                       pt_scale=2**30, n_slots=8, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, n_slots=8)
     db = torch.randn(1, params.internal_n, 8, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     matmul = HomMatMul(dims=tuple(db.shape), mul_axis=-1)
     matmul.set_data(db)
@@ -226,8 +227,8 @@ def test_rotate_sum_elementwise_clear_uses_traced_layout(n_axis, elements_axis, 
     x = torch.arange(shape[0] * shape[1] * shape[2], dtype=torch.float64).reshape(shape)
     op = HomRotateSumElementwise(rotations, elements_axis)
     pipeline = HomomorphicPipeline(hom=op, input_shape=shape, n_axis=n_axis)
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
-                       pt_scale=2**30, n_slots=n_slots, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, n_slots=n_slots)
     output_axis = n_axis % x.ndim - (elements_axis % x.ndim < n_axis % x.ndim)
     positions = torch.arange(width)
     expected = sum(x.select(elements_axis, i).index_select(
@@ -245,8 +246,8 @@ def test_rotate_sum_elementwise_clear_uses_an_intermediate_period():
     x = torch.arange(16.).reshape(2, 8)
     pipeline = HomomorphicPipeline(hom=SequentialHomOp(HomSumSlots(nb_cols=4),
                                                        HomRotateSumElementwise((0, 1))), input_shape=x.shape)
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
-                       pt_scale=2**30, n_slots=8, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, n_slots=8)
     sums = x[:, :4] + x[:, 4:]
     torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), sums[0] + sums[1].roll(-1))
 
@@ -292,7 +293,7 @@ def test_polynomial_elementwise_takes_each_elements_own_polynomial():
     expected = torch.stack((x[0], 2 * x[1].square() - 1))
     torch.testing.assert_close(op(x), expected)
     pipeline = HomomorphicPipeline(hom=op, input_shape=(2, 3))
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4, pt_scale=2**30)
     torch.testing.assert_close(pipeline.forward_clear(x, hom_params=params), expected)
 
 
@@ -321,7 +322,7 @@ def test_composites_and_pipeline_clear_execution():
         input_shape=(2,),
     )
     expected = (x.clamp(0, 2) * torch.tensor([2.0, 3.0])).clamp(0, 3)
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4, pt_scale=2**30)
     assert torch.equal(pipeline.forward_clear(x, hom_params=params), expected)
 
 
@@ -417,8 +418,8 @@ def test_sum_slots_clear_matches_the_ciphertext():
     32-slot period, so padding and data mix in every sum."""
     x = torch.randn(28, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
     pipeline = HomomorphicPipeline(hom=HomSumSlots(nb_cols=4, reduce_output=False), input_shape=(28,))
-    params = HomParams(n=2 ** 13, full_q_list_precision=((61,), (61, 30), (61,)),
-                       pt_scale=2 ** 44, n_slots=32, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=SecurityPreset.N13_DENSE, full_q_list_precision=((61,), (61, 30)),
+                       pt_scale=2 ** 44, n_slots=32)
     graph, _ = pipeline.serialize(params)
     section = json.loads(graph)['pipeline_sections']['hom']
     result = run_clear_section(section, [x], lambda path: pytest.fail('No weights expected'))
@@ -759,8 +760,8 @@ def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
     pipeline = HomomorphicPipeline(
         hom=SequentialHomOp(Bootstrap(), HomCombineRealImag(), Bootstrap(), HomSplitRealImag(), Bootstrap()),
         input_shape=(2, 32), n_axis=-1)
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4,
-                       pt_scale=2**30, n_slots=32, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4,
+                       pt_scale=2**30, n_slots=32)
     artifact = pipeline.serialize(params)
     nodes = json.loads(artifact[0])['pipeline_sections']['hom']['child_ops']
     assert [node['output']['is_complex'] for node in nodes] == [False, True, True, False, False]
@@ -770,7 +771,7 @@ def test_real_imag_slot_types_select_each_bootstrap_from_its_input():
 
 def test_combine_preserves_complex_inputs_in_trace_and_clear_execution():
     pipeline = HomomorphicPipeline(hom=HomCombineRealImag(), input_shape=(2, 8), input_is_complex=True)
-    params = HomParams(n=256, full_q_list_precision=((60,),) * 4, pt_scale=2**30, max_log_qp=MAX_LOG_QP)
+    params = HomParams(preset=TOY_RING, full_q_list_precision=((60,),) * 4, pt_scale=2**30)
     artifact = pipeline.serialize(params)
     assert json.loads(artifact[0])['pipeline_sections']['hom']['output']['is_complex']
     real = torch.arange(16, dtype=torch.float64).reshape(2, 8)

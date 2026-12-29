@@ -3,7 +3,7 @@ from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.shape.h_slice import HomSlice
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 INPUT_SHAPE = (4, 3, 50)
 N_AXIS = 2
 
@@ -26,10 +26,9 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self) -> HomParams:
         return HomParams(
-            n=2 ** 13,
+            preset=SecurityPreset.N13_DENSE,
             full_q_list_precision=((61,), (61,)),
             pt_scale=2 ** 32,
-            max_log_qp=183,
         )
 
     def compute_expected(self, example_pt: torch.Tensor) -> torch.Tensor:

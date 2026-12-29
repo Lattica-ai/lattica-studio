@@ -1,6 +1,6 @@
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.operators.arithmetic.h_axis_sum import HomAxisSum
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 INPUT_SHAPE = (16, 32, 128)
 DIM = 1
 KEEP_DIM = True
@@ -16,8 +16,7 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self) -> HomParams:
         return HomParams(
-            n=2 ** 13,
+            preset=SecurityPreset.N13_DENSE,
             full_q_list_precision=((61,), (61,)),
             pt_scale=2 ** 32,
-            max_log_qp=183,
         )

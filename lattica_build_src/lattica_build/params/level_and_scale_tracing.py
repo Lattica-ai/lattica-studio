@@ -32,21 +32,25 @@ class ModulusChain():
         before, after = ([], []) if boot_params is None else boot_params.chain_sections()
         self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
         num_special_primes = 0
+        q_bits = sum(row[0] for _, q_list in self.mod_chain_sections for row in q_list)
+        # The most bits of QP a key may have (the preset's). None, for a chain built without HomParams: no bound.
+        max_log_qp = hom_params.max_log_qp
         if hom_params.decomposition_type == DecompositionType.HYBRID:
             # With a hybrid decomposition the chain holds the most special primes a key of one digit can have. The
             # whole chain in one digit needs no more than one special prime per 61 bits of it, plus one. The key must
             # also stay within max_log_qp: s special primes hold a digit of up to 61 s bits, and only a digit of more
-            # than 61 (s - 1) bits needs all s, so 61 (s - 1) + 61 s <= max_log_qp. Without max_log_qp (a chain built
-            # without HomParams) nothing bounds the key.
-            q_bits = sum(row[0] for _, q_list in self.mod_chain_sections for row in q_list)
+            # than 61 (s - 1) bits needs all s, so 61 (s - 1) + 61 s <= max_log_qp.
             num_special_primes = q_bits // SPECIAL_PRIME_BITS + 1
-            if hom_params.max_log_qp is not None:
-                if q_bits + SPECIAL_PRIME_BITS > hom_params.max_log_qp:
+            if max_log_qp is not None:
+                if q_bits + SPECIAL_PRIME_BITS > max_log_qp:
                     raise ValueError(
                         f"The chain's {q_bits} bits and one special prime of {SPECIAL_PRIME_BITS} bits exceed "
-                        f"max_log_qp={hom_params.max_log_qp}: no switch key fits the top level.")
-                num_special_primes = min(num_special_primes, (hom_params.max_log_qp + SPECIAL_PRIME_BITS)
+                        f"max_log_qp={max_log_qp}: no switch key fits the top level.")
+                num_special_primes = min(num_special_primes, (max_log_qp + SPECIAL_PRIME_BITS)
                                          // (2 * SPECIAL_PRIME_BITS))
+        elif max_log_qp is not None and q_bits > max_log_qp:
+            # Without special primes the widest modulus is the chain itself.
+            raise ValueError(f"The chain's {q_bits} bits exceed max_log_qp={max_log_qp}.")
         self.mod_chain_sections.append(
             ["special_primes", ((SPECIAL_PRIME_BITS,),) * num_special_primes],
         )

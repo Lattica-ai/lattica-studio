@@ -16,7 +16,7 @@ from lattica_build.operators.ml.h_linear import HomLinear
 from lattica_build.operators.ml.h_mat_mul import HomMatMul
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.shape.h_unsqueeze import HomUnsqueeze
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 
 INPUT_SIZE = 128
 HIDDEN_SIZE = 128
@@ -114,11 +114,9 @@ class Pipeline(PipelineWrapper):
     def build_params(self) -> HomParams:
         return HomParams(
             full_q_list_precision=6 * ((60, 30,),),
-            n=2 ** 16,
+            preset=SecurityPreset.N16_HW1024,
             pt_scale=2 ** 30,
-            sk_hw=1024,
             n_slots=INPUT_SIZE,
-            max_log_qp=1683,
         )
 
     def _set_example_pt(self) -> torch.Tensor:

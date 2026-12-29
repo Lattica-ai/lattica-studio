@@ -24,15 +24,12 @@ Main fields you will tune:
 
 | Field | Why it matters |
 | --- | --- |
-| `n` | Ring size; `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
+| `preset` | The ring size `n`, the secret key's hamming weight and the size limit `max_log_qp`, chosen from `SecurityPreset` (see [Security presets](#security-presets)). `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
 | `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`; with a ring switch, the small ring's). |
 | `full_q_list_precision` | Level-budget blueprint (rows/cols structure). |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
-| `max_log_qp` | Required for `HYBRID`; must be `None` for `BV`. The most bits of QP a switch key may have: the primes of the level it serves and its special primes together. It is your security limit for the ring size and secret key you chose. |
 | `bv_gadget_bits` | Gadget base bits for `BV`. |
-| `err_std` | Encryption noise standard deviation. |
-| `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
 | `num_init_rows` | Bootstrap-oriented starting-budget cap for the primary input: initialize fewer active rows up front when the input is expected to be bootstrapped later. The rows are counted from the bottom of the chain: a fresh ciphertext holds the last `num_init_rows` rows of `full_q_list_precision`, plus the bootstrap base (and the StC rows with `slim_boot`), so the stages before the bootstrap consume the last rows. `0` keeps only the bootstrap base: nothing before the bootstrap can rescale (e.g. `HomMul(with_modswitch=False)`), and its output scale must be at most twice the bootstrap's message scale. `None` keeps all the pipeline rows. |
 | `slim_boot` | Bootstrap StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. Default `False`. |
 
@@ -44,6 +41,34 @@ Fields populated during serialization:
 These are derived based on your graph (for example, when bootstrap or ring-switch ops appear).
 Real or complex bootstrapping is selected per operation from its traced input slot type,
 declared initially with `HomomorphicPipeline.input_is_complex`.
+
+## Security presets
+
+`preset` is one of the members of `SecurityPreset`. Each has 128-bit security with encryption errors of standard
+deviation 3.2, which is fixed.
+
+| Preset | Ring size `n` | Secret key | `max_log_qp` |
+| --- | --- | --- | --- |
+| `N11_DENSE` | 2^11 | dense | 53 |
+| `N12_DENSE` | 2^12 | dense | 106 |
+| `N13_DENSE` | 2^13 | dense | 214 |
+| `N14_DENSE` | 2^14 | dense | 430 |
+| `N15_DENSE` | 2^15 | dense | 868 |
+| `N15_HW1024` | 2^15 | hamming weight 1024 | 851 |
+| `N15_HW192` | 2^15 | hamming weight 192 | 736 |
+| `N16_DENSE` | 2^16 | dense | 1749 |
+| `N16_HW1024` | 2^16 | hamming weight 1024 | 1707 |
+| `N16_HW192` | 2^16 | hamming weight 192 | 1475 |
+
+`max_log_qp` is the most bits of QP a key or a ciphertext may have: the primes of a level together with the special
+primes of its switch key. A prime counts as its bit size rounded to the nearest integer. The build raises
+`ValueError` when the chain does not fit (see [Decomposition configuration](#decomposition-configuration)).
+
+`HomParams.n`, `sk_hw`, `max_log_qp` and `err_std` read these values. With a ring switch, the small ring is the
+dense preset of its size.
+
+`InsecureRing(log_n=..., sk_hw=..., max_log_qp=...)` takes a preset's place on a ring outside this table. It has no
+security guarantee and is meant for tests on toy rings only.
 
 ## Level budget: rows/cols model
 
@@ -183,10 +208,11 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
 - `BV`:
   - uses `bv_gadget_bits`,
   - the chain has no special primes.
+  - The build raises `ValueError` when the whole chain exceeds the preset's `max_log_qp`.
 
 - `HYBRID`:
-  - requires `max_log_qp`. A switch key holds the primes of the level it serves and its own special primes, and
-    no key has more than `max_log_qp` bits in all. A prime counts as its bit size rounded to the nearest integer.
+  - A switch key holds the primes of the level it serves and its own special primes, and no key has more than the
+    preset's `max_log_qp` bits in all.
   - The chain ends with special primes of 61 bits. Their number follows from the chain and `max_log_qp`: it holds
     as many as a key switch with a single digit can use within `max_log_qp`, at most one per 61 bits of the chain
     plus one.
