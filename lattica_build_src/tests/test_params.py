@@ -134,6 +134,22 @@ def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, sl
     assert d["boot_lcr_first_cts"] == lcr
 
 
+@pytest.mark.parametrize("pipeline_rows, lcr, chain_bits", [(7, True, 1127), (10, False, 1385)],
+                         ids=["keys-fit", "keys-too-wide"])
+def test_pipeline_keeps_the_level_conserving_level_only_when_its_keys_fit(pipeline_rows, lcr, chain_bits):
+    """The level-conserving level's keys hold the whole chain and 183 bits of special primes. Under N16_HW192's 1475
+    bits they fit a 1127-bit chain. With ten pipeline rows that chain would have 1307 bits and its keys 1490, so the
+    pipeline builds the regular chain, which fits with one special prime."""
+    pipeline = HomomorphicPipeline(hom=Bootstrap(), input_shape=(2 ** 15,))
+    params = HomParams(preset=SecurityPreset.N16_HW192, full_q_list_precision=((60,),) * pipeline_rows,
+                       pt_scale=2 ** 40, n_slots=2 ** 15, num_init_rows=0)
+    pipeline.serialize(params)
+    assert params.boot_params.lcr_first_cts == lcr
+    chain = params.mod_chain
+    q_rows = [row for name, rows in chain.section_rows.items() if name != "special_primes" for row in rows]
+    assert sum(chain.full_q_list[row][0] for row in q_rows) == chain_bits
+
+
 def test_lcr_chain_has_two_double_angle_words_and_stays_below_the_word_limit():
     """The 2**15-slot level-conserving chain: the three double angles drop the primes of EvalMod's last two
     words (7 rows for 8 levels), and every row's modulus stays below 2**62 (WORD_LIMIT_BITS), the double angles' and

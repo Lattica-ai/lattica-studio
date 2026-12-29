@@ -26,7 +26,6 @@ class HomRingSwitch(HomOp):
         super().__init__()
         if not isinstance(subring_preset, (SecurityPreset, InsecureRing)):
             raise ValueError(f"subring_preset must be a SecurityPreset; got {subring_preset!r}.")
-        # The serialized attributes hold the subring's log dimension, not the preset.
         self._subring_preset = subring_preset
         self.log_n_subring = subring_preset.log_n
         self.target_output_scale = target_output_scale

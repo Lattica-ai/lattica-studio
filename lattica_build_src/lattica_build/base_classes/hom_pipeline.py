@@ -359,9 +359,11 @@ class HomomorphicPipeline:
         if needs_boot:
             # the chain serves exactly the slot counts the pipeline bootstraps, which ops on the way may have changed
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
+            pipeline_bits = sum(row[0] for row in hom_params.full_q_list_precision)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
                 hom_params.slim_boot, self._bootstrap_slot_counts(hom_params), n=hom_params.n,
-                hybrid=hom_params.decomposition_type == DecompositionType.HYBRID)
+                hybrid=hom_params.decomposition_type == DecompositionType.HYBRID,
+                max_boot_bits=hom_params.max_log_qp - pipeline_bits)
         hom_params.mod_chain = ModulusChain(hom_params)
 
         tensors = {}
