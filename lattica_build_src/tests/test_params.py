@@ -239,6 +239,13 @@ def test_params_read_the_preset():
     assert (values["n"], values["sk_hw"], values["max_log_qp"], values["err_std"]) == (2 ** 15, 1024, 851, 3.2)
 
 
+@pytest.mark.parametrize("field", ["log_n", "sk_hw", "max_log_qp"])
+def test_preset_fields_are_read_only(field):
+    preset = SecurityPreset.N15_HW1024
+    with pytest.raises(AttributeError):
+        setattr(preset, field, getattr(preset, field))
+
+
 def test_params_take_only_a_preset():
     with pytest.raises(ValueError, match="preset must be a SecurityPreset"):
         HomParams(preset=2 ** 13, full_q_list_precision=((60,),), pt_scale=2 ** 30)

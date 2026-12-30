@@ -41,10 +41,17 @@ class SecurityPreset(enum.Enum):
     N16_HW1024 = (16, 1024, 1707)
     N16_HW192 = (16, 192, 1475)
 
-    def __init__(self, log_n: int, sk_hw: int, max_log_qp: int):
-        self.log_n = log_n
-        self.sk_hw = sk_hw
-        self.max_log_qp = max_log_qp
+    @property
+    def log_n(self) -> int:
+        return self.value[0]
+
+    @property
+    def sk_hw(self) -> int:
+        return self.value[1]
+
+    @property
+    def max_log_qp(self) -> int:
+        return self.value[2]
 
 
 @dataclass(frozen=True, kw_only=True)
