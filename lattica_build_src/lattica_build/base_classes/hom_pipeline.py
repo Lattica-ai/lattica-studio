@@ -308,18 +308,19 @@ class HomomorphicPipeline:
             )
         return {'accuracy': float(accuracy)}
 
-    def _bootstrap_slot_counts(self, hom_params) -> set:
-        """The slot counts the pipeline bootstraps: the input n_slots of every Bootstrap op and of a RingSwitch (which
-        bootstraps the switched ciphertext at its own n_slots), from a trace of shapes only (it needs no modulus
-        chain)."""
-        slot_counts = set()
+    def _bootstrap_slot_counts(self, hom_params) -> tuple[set, bool]:
+        """The slot counts the pipeline bootstraps, and whether every one of its bootstraps has complex slots: the
+        n_slots and is_complex of the input of every Bootstrap op and of a RingSwitch (which bootstraps the switched
+        ciphertext at its own n_slots), from a trace of shapes only (it needs no modulus chain)."""
+        slot_counts, complex_slots = set(), []
 
         def record(op, inputs):
             if op.OP_TYPE in (HomOpType.Bootstrap, HomOpType.RingSwitch):
                 slot_counts.add(inputs[0].n_slots)
+                complex_slots.append(inputs[0].is_complex)
 
         self._serialize_pipeline_sections({}, hom_params, shapes_only=True, on_leaf_op=record)
-        return slot_counts
+        return slot_counts, all(complex_slots)
 
     def _serialize_modulus_chain(self, hom_params: HomParams) -> dict:
         """Serialize modulus-chain metadata into JSON-friendly lists."""
@@ -359,9 +360,10 @@ class HomomorphicPipeline:
         if needs_boot:
             # the chain serves exactly the slot counts the pipeline bootstraps, which ops on the way may have changed
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
+            slot_counts, complex_slots = self._bootstrap_slot_counts(hom_params)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
-                hom_params.slim_boot, self._bootstrap_slot_counts(hom_params), n=hom_params.n,
-                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()))
+                hom_params.slim_boot, slot_counts, n=hom_params.n,
+                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()), complex_slots=complex_slots)
         hom_params.mod_chain = ModulusChain(hom_params)
 
         tensors = {}
