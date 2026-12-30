@@ -9,6 +9,7 @@ import torch
 from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
+from itertools import pairwise
 
 from lattica_build.params.bootstrapping_params import SPECIAL_PRIME_BITS
 from lattica_build.params.params import DecompositionType
@@ -32,17 +33,22 @@ class ModulusChain():
         before, after = ([], []) if boot_params is None else boot_params.chain_sections()
         self.mod_chain_sections = before + [("pipeline", hom_params.full_q_list_precision)] + after
         num_special_primes = 0
-        q_bits = sum(row[0] for _, q_list in self.mod_chain_sections for row in q_list)
+        rows = [row for _, q_list in self.mod_chain_sections for row in q_list]
+        q_bits = sum(row[0] for row in rows)
         max_log_qp = hom_params.max_log_qp   # the most bits of QP a key may have: the preset's
         if hom_params.decomposition_type == DecompositionType.HYBRID:
+            # A digit must fit the widest individual prime. A packed row (62, 31) has two 31-bit
+            # factors, whereas (62,) needs two special primes even at the lowest level.
+            widest_prime = max((a - b for row in rows for a, b in pairwise((*row, 0))), default=0)
+            min_count = max(1, math.ceil(widest_prime / SPECIAL_PRIME_BITS))
+            if q_bits + min_count * SPECIAL_PRIME_BITS > max_log_qp:
+                raise ValueError(
+                    f"The chain's {q_bits} bits and {min_count} special prime{'s' if min_count > 1 else ''} "
+                    f"of {SPECIAL_PRIME_BITS} bits exceed max_log_qp={max_log_qp}: no switch key fits the top level.")
             # With a hybrid decomposition the chain holds the most special primes a key of one digit can have. The
             # whole chain in one digit needs no more than one special prime per 61 bits of it, plus one. The key must
             # also stay within max_log_qp: s special primes hold a digit of up to 61 s bits, and only a digit of more
             # than 61 (s - 1) bits needs all s, so 61 (s - 1) + 61 s <= max_log_qp.
-            if q_bits + SPECIAL_PRIME_BITS > max_log_qp:
-                raise ValueError(
-                    f"The chain's {q_bits} bits and one special prime of {SPECIAL_PRIME_BITS} bits exceed "
-                    f"max_log_qp={max_log_qp}: no switch key fits the top level.")
             num_special_primes = min(q_bits // SPECIAL_PRIME_BITS + 1,
                                      (max_log_qp + SPECIAL_PRIME_BITS) // (2 * SPECIAL_PRIME_BITS))
         elif q_bits > max_log_qp:

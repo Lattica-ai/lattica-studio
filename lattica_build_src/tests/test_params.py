@@ -211,6 +211,25 @@ def test_chain_longer_than_the_presets_max_log_qp_is_refused(decomposition_type,
         ModulusChain(params)
 
 
+@pytest.mark.parametrize("rows", [((62,), (60,)), ((62,), (62,))])
+def test_hybrid_chain_reserves_two_special_primes_for_a_62_bit_prime(rows):
+    params = HomParams(preset=SecurityPreset.N13_UNIFORM_TERNARY, full_q_list_precision=rows, pt_scale=2 ** 30)
+    with pytest.raises(ValueError, match="2 special primes.*exceed max_log_qp=214"):
+        HomomorphicPipeline(hom=HomModSwitch(), input_shape=(32,)).serialize(params)
+
+
+@pytest.mark.parametrize("rows", [((61,), (60,)), ((62, 31), (62, 31))])
+def test_hybrid_chain_checks_individual_prime_widths_in_packed_rows(rows):
+    params = HomParams(preset=SecurityPreset.N13_UNIFORM_TERNARY, full_q_list_precision=rows, pt_scale=2 ** 30)
+    HomomorphicPipeline(hom=HomModSwitch(), input_shape=(32,)).serialize(params)
+
+
+def test_hybrid_chain_accepts_exact_budget_for_two_special_primes():
+    params = HomParams(preset=InsecureRing(log_n=13, max_log_qp=244),
+                       full_q_list_precision=((62,), (60,)), pt_scale=2 ** 30)
+    assert len(ModulusChain(params).section_rows["special_primes"]) == 2
+
+
 def test_params_read_the_preset():
     """n, sk_hw and max_log_qp are the preset's and err_std is fixed, in the params and in the values to_dict
     writes."""

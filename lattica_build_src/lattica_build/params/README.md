@@ -218,7 +218,9 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
   - The chain ends with special primes of 61 bits. Their number follows from the chain and `max_log_qp`: it holds
     as many as a key switch with a single digit can use within `max_log_qp`, at most one per 61 bits of the chain
     plus one.
-  - The build raises `ValueError` when the whole chain and one special prime exceed `max_log_qp`.
+  - The build raises `ValueError` when the chain and the minimum number of special primes exceed `max_log_qp`.
+    A single 62-bit prime needs two special primes. A packed row such as `(62, 31)` holds two 31-bit primes,
+    so one special prime suffices for that row.
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
 
