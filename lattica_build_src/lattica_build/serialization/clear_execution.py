@@ -8,7 +8,7 @@ and resolves their borrowed weights.
 """
 
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import lru_cache
 import inspect
 from typing import Any
@@ -24,6 +24,8 @@ from lattica_build.operators.arithmetic.h_const_add import HomConstAdd
 from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.arithmetic.h_mul import HomMul
 from lattica_build.operators.client_ops import Clamp, Softmax
+from lattica_build.operators.collectives.abstract import HomCollective
+from lattica_build.operators.collectives.h_device_sum import HomDeviceExclusiveSum, HomDeviceSum
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
@@ -47,7 +49,7 @@ from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.operators.slots.ring_utils import SlotOp
 
 _BUILD_LEAVES = {cls.OP_TYPE: cls for cls in (
-    HomAdd, HomAxisSum, HomConstAdd, HomConstMul, HomMul, Clamp, Softmax,
+    HomDeviceExclusiveSum, HomDeviceSum, HomAdd, HomAxisSum, HomConstAdd, HomConstMul, HomMul, Clamp, Softmax,
     Bootstrap, HomModSwitch, HomRingSwitch, HomConv, HomMatMul, HomPolyEvalBase, HomPolyEvalElementwise,
     HomReshape, HomSlice, HomSqueeze, HomUnsqueeze, HomExpand, HomRotateSum,
     HomRunningSum, HomSumSlots, HomConj, HomAddConj, HomMuxConv, HomRotateSumElementwise,
@@ -78,6 +80,35 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
     its ring size (``op.input_value``, ``op.internal_n``). The result of every section, the root
     and each child, is checked against its traced shape.
     """
+    return _run_partitions(graph, [inputs], resolve_data, path, input_values)
+
+
+def _run_partitions(graph, partitions, resolve_data, path=(), input_values=None):
+    """Advance each partition to the next device operation, retaining its local values."""
+    stages = []
+    values = []
+    for inputs in partitions:
+        stage = _evaluate(graph, inputs, resolve_data, path, input_values)
+        stages.append(stage)
+        values.append(_resume(stage))
+    if not stages:
+        raise ValueError("Clear evaluation requires at least one partition.")
+    while isinstance(values[0], tuple):
+        op = values[0][0]
+        results = op.across_devices([value for _, value in values])
+        stages = stages[:len(results)]
+        values = [_resume(stage, result) for stage, result in zip(stages, results, strict=True)]
+    return values[0] if len(values) == 1 else torch.stack(values)
+
+
+def _resume(stage, result=None):
+    try:
+        return stage.send(result)
+    except StopIteration as done:
+        return done.value
+
+
+def _evaluate(graph, inputs, resolve_data, path, input_values):
     if input_values is None:
         input_values = graph.get('input_values')
     if graph['op'] is not None:
@@ -95,11 +126,15 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
             op.input_value = HomValue(tensor_shape=tuple(traced['tensor_shape']), n_axis=traced.get('n_axis'),
                                       n_slots=traced.get('n_slots'))
             op.internal_n = graph.get('internal_n')
+        if isinstance(op, HomCollective):
+            result = yield op, inputs[0]
+            return _check_shape(result, graph.get('output'), path)
         # Let the operator know the ring size.
         with clear_options(internal_n=graph.get('internal_n')):
             return _check_shape(op.forward_clear(*inputs), graph.get('output'), path)
 
     env = dict(zip(graph['body_inputs'], inputs, strict=True))
+    del inputs
     values_env = dict(zip(graph['body_inputs'], input_values, strict=True)) if input_values is not None else None
     output_id = graph['body_output']['id']
     uses = Counter(name for child in graph['child_ops'] for name in child['inputs'])
@@ -107,7 +142,7 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
     for index, child in enumerate(graph['child_ops']):
         values = [env[name] for name in child['inputs']]
         traced = [values_env[name] for name in child['inputs']] if values_env is not None else None
-        env[child['output']['id']] = run_clear_section(child, values, resolve_data, (*path, index), traced)
+        evaluation = _evaluate(child, values, resolve_data, (*path, index), traced)
         if values_env is not None:
             values_env[child['output']['id']] = child['output']
         del values, traced
@@ -117,6 +152,8 @@ def run_clear_section(graph: dict[str, Any], inputs: Sequence[torch.Tensor],
                 del env[name]
                 if values_env is not None:
                     del values_env[name]
+        # Release last-use inputs in the parent before a nested operation can suspend it.
+        env[child['output']['id']] = yield from evaluation
     return _check_shape(env[output_id], graph['body_output'], path)
 
 
@@ -129,7 +166,8 @@ def _check_shape(result: torch.Tensor, traced: Mapping[str, Any] | None, path: t
     return result
 
 
-def run_clear_graph(graph: Mapping[str, Any], primary: torch.Tensor, custom: Mapping[str, torch.Tensor],
+def run_clear_graph(graph: Mapping[str, Any], primary: torch.Tensor,
+                    custom: Mapping[str, torch.Tensor] | Iterable[Mapping[str, torch.Tensor]],
                     resolve_data: Callable[[PipeSec, tuple[int, ...]], Any]) -> torch.Tensor:
     """Evaluate the traced sections of a pipeline (its serialized ``pipeline_sections``) on clear tensors.
 
@@ -148,8 +186,11 @@ def run_clear_graph(graph: Mapping[str, Any], primary: torch.Tensor, custom: Map
                 if tuple(result.shape) != shape:
                     raise ValueError(f"Clear input '{names[0]}' after preprocessing "
                                      f"has shape {tuple(result.shape)}; expected {shape}.")
-                inputs.extend(custom[name] for name in names[1:])
-            result = run_clear_section(graph[section], inputs, lambda path, s=section: resolve_data(s, path))
+                partitions = [custom] if isinstance(custom, Mapping) else custom
+                batches = ([result, *(part[name] for name in names[1:])] for part in partitions)
+                result = _run_partitions(graph[section], batches, lambda path: resolve_data(section, path))
+            else:
+                result = run_clear_section(graph[section], inputs, lambda path, s=section: resolve_data(s, path))
             if section == PipeSec.HOM:
                 output = graph[section].get('output') or graph[section]['body_output']
                 if not output['is_complex']:
