@@ -43,6 +43,11 @@ class Pipeline(PipelineWrapper):
             num_init_rows=0,
         )
 
+    def _set_example_pt(self) -> torch.Tensor:
+        # Inputs uniform in [-1, 1): the bootstrap is tuned for zero-mean data, and a large mean shifts every slot
+        # by the same amount
+        return torch.rand(N_SLOTS) * 2 - 1
+
     def verify_results(self, actual: torch.Tensor, expected: torch.Tensor) -> None:
         """Verify that the actual result is close to the expected result."""
         # report mean and max absolute error, and assert that the mean is below a threshold
