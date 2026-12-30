@@ -11,7 +11,8 @@ class HomRingSwitch(HomOp):
     """Base ring-switch operator for subring-packed ciphertexts.
 
     Args:
-        subring_preset: The preset of the subring where the input ciphertext is encrypted. Defaults to
+        subring_preset: The preset of the subring where the input ciphertext is encrypted. Its dimension must be
+            smaller than the destination ring dimension. Defaults to
             N11_UNIFORM_TERNARY, the smallest that holds the modulus the input is encrypted under.
         target_output_scale: Optional output plaintext scale override.
     """

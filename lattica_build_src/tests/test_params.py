@@ -244,6 +244,15 @@ def test_params_take_only_a_preset():
         HomParams(preset=2 ** 13, full_q_list_precision=((60,),), pt_scale=2 ** 30)
 
 
+@pytest.mark.parametrize("subring", [SecurityPreset.N15_HW1024, SecurityPreset.N16_HW1024])
+def test_ring_switch_requires_a_smaller_input_ring(subring):
+    params = HomParams(preset=SecurityPreset.N15_HW1024, full_q_list_precision=((60, 30),),
+                       pt_scale=2 ** 30, n_slots=32)
+    pipeline = HomomorphicPipeline(hom=HomRingSwitch(subring), input_shape=(32,))
+    with pytest.raises(ValueError, match="smaller than the destination ring"):
+        pipeline.serialize(params)
+
+
 def test_ring_switch_small_ring_has_the_ring_switchs_preset():
     """The small ring's params take the preset given to HomRingSwitch, which refuses a ring size in its place."""
     params = _full_ring_params()

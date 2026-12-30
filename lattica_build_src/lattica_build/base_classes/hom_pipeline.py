@@ -341,6 +341,11 @@ class HomomorphicPipeline:
         first_op = leaves[0] if leaves else None
         ring_switch_input = first_op is not None and first_op.OP_TYPE == HomOpType.RingSwitch
         if ring_switch_input:
+            subring_n = 2 ** first_op.subring_preset.log_n
+            if subring_n >= hom_params.n:
+                raise ValueError(
+                    f"HomRingSwitch requires an input ring (n={subring_n}) smaller than the destination ring "
+                    f"(n={hom_params.n}).")
             hom_params.ring_switch_params = HomParams(
                 full_q_list_precision=((BootstrappingParams.get_q_base_precision(),),),
                 preset=first_op.subring_preset,
