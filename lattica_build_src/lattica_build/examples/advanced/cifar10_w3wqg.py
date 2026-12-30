@@ -191,7 +191,9 @@ def _head(model, pairs=False):
         bias = bias * (0.5 + 0.5j)
     # Single has no further products. Keeping the last prime avoids a rescale and still
     # leaves one word per coefficient. Keep the batch path's scale for its gather.
-    head = HomLinear(dims=tuple(matrix.shape), mul_scale=HEAD_SCALE, with_modswitch=pairs).set_data(matrix, bias)
+    # The square and the paired head each consume one 26-bit prime from the 2**28 input.
+    scales = {"target_output_scale": 2 ** (2 * 28 - 2 * 26) * HEAD_SCALE} if pairs else {"mul_scale": HEAD_SCALE}
+    head = HomLinear(dims=tuple(matrix.shape), with_modswitch=pairs, **scales).set_data(matrix, bias)
     # The matrix is shared across images. Its 15 direct rotations and the three block sums use 44 keys in total.
     head.h_weight.max_rotation_keys = 44
     return head

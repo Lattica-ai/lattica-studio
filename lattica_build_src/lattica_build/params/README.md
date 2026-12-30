@@ -24,14 +24,12 @@ Main fields you will tune:
 
 | Field | Why it matters |
 | --- | --- |
-| `n` | Ring size; `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
+| `preset` | The ring size `n`, the secret key's Hamming weight and the size limit `max_log_qp`, chosen from `SecurityPreset` (see [Security presets](#security-presets)). `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
 | `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`; with a ring switch, the small ring's). |
 | `full_q_list_precision` | Level-budget blueprint (rows/cols structure). |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
 | `bv_gadget_bits` | Gadget base bits for `BV`. |
-| `err_std` | Encryption noise standard deviation. |
-| `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
 | `num_init_rows` | Bootstrap-oriented starting-budget cap for the primary input: initialize fewer active rows up front when the input is expected to be bootstrapped later. The rows are counted from the bottom of the chain: a fresh ciphertext holds the last `num_init_rows` rows of `full_q_list_precision`, plus the bootstrap base (and the StC rows with `slim_boot`), so the stages before the bootstrap consume the last rows. `0` keeps only the bootstrap base: nothing before the bootstrap can rescale (e.g. `HomMul(with_modswitch=False)`), and its output scale must be at most twice the bootstrap's message scale. `None` keeps all the pipeline rows. |
 | `slim_boot` | Bootstrap StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. Default `False`. |
 | `low_accuracy_boot` | Opt into the standalone, roughly 10-bit refresh for `n=32768`. Defaults to `False`. |
@@ -47,6 +45,36 @@ Fields populated during serialization:
 These are derived based on your graph (for example, when bootstrap or ring-switch ops appear).
 Real or complex bootstrapping is selected per operation from its traced input slot type,
 declared initially with `HomomorphicPipeline.input_is_complex`.
+
+## Security presets
+
+`preset` is one of the members of `SecurityPreset`. Each has 128-bit security with encryption errors of standard
+deviation 3.2, which is fixed. The bounds are estimated under Heuristic 2 of Tabitha Ogilvie,
+[On the Concrete Hardness Gap Between MLWE and LWE](https://eprint.iacr.org/2026/279), Cryptology ePrint Archive,
+Paper 2026/279.
+
+| Preset | Ring size `n` | Secret key | `max_log_qp` |
+| --- | --- | --- | --- |
+| `N11_UNIFORM_TERNARY` | 2^11 | uniform ternary | 53 |
+| `N12_UNIFORM_TERNARY` | 2^12 | uniform ternary | 106 |
+| `N13_UNIFORM_TERNARY` | 2^13 | uniform ternary | 214 |
+| `N14_UNIFORM_TERNARY` | 2^14 | uniform ternary | 430 |
+| `N15_UNIFORM_TERNARY` | 2^15 | uniform ternary | 868 |
+| `N15_HW1024` | 2^15 | Hamming weight 1024 | 851 |
+| `N15_HW192` | 2^15 | Hamming weight 192 | 736 |
+| `N16_UNIFORM_TERNARY` | 2^16 | uniform ternary | 1749 |
+| `N16_HW1024` | 2^16 | Hamming weight 1024 | 1707 |
+| `N16_HW192` | 2^16 | Hamming weight 192 | 1475 |
+
+`max_log_qp` is the most bits of QP a key or a ciphertext may have: the primes of a level together with the special
+primes of its switch key. A prime counts as its bit size rounded to the nearest integer. The build raises
+`ValueError` when the chain does not fit (see [Decomposition configuration](#decomposition-configuration)).
+
+`HomParams.n`, `sk_hw`, `max_log_qp` and `err_std` read these values. With a ring switch, the small ring has its
+own preset, which `HomRingSwitch` takes as `subring_preset` (`N11_UNIFORM_TERNARY` by default).
+
+`InsecureRing(log_n=..., sk_hw=..., max_log_qp=...)` takes a preset's place on a ring outside this table. It has no
+security guarantee and is meant for tests on toy rings only.
 
 ## Level budget: rows/cols model
 
@@ -107,7 +135,8 @@ unsupported precision values will fail at build time. A row holds at most 62 bit
 Many ops expose:
 - `with_modswitch`,
 - `rows_budget`,
-- and sometimes an op-level scale-up knob (often named `pt_scale`).
+- and sometimes an op-level scale-up knob (often named `pt_scale`),
+- and, on the ops that scale up a constant, `target_output_scale`.
 
 How to think about them:
 
@@ -143,8 +172,33 @@ Some ops multiply by constants, and scaling behavior depends on how constants ar
 Packed constants are always scaled.
 For non-packed constants, scale-up is applied when constants are non-integer.
 
-When an op-level `pt_scale` is provided, it gives you manual control over local scale-up.
-Use this to correct or align scales across branches, but avoid values that are too small, or precision can degrade.
+An op-level `pt_scale` (`mul_scale` on `HomLinear`) sets the constant's scale-up, on `HomConstMul`, `HomMatMul` and
+`HomLinear` with `with_modswitch=False` only: the output's scale is then the input's times `pt_scale`. With a mod
+switch the output would land at that product divided by the dropped prime, which the build picks, so the op takes
+`target_output_scale` instead. Avoid values that are too small, or precision can degrade.
+
+### `target_output_scale`
+
+Every op that scales up a constant also takes `target_output_scale`: the `pt_scale` its output should have.
+The op then picks the constant's scale-up itself, `target_output_scale` × dropped primes ÷ input `pt_scale`,
+and consumes the same levels as without it.
+
+`Bootstrap` and `HomRingSwitch` take it too: their output is refreshed at that scale.
+
+The build raises `ValueError` when:
+- an op gets `target_output_scale` with `with_modswitch=False`: without a mod switch a target only sets the
+  constant's scale, which `pt_scale` does,
+- the op multiplies by no constant: a polynomial of degree 0, a `HomRunningSum` along another axis than the slot
+  axis, a `HomExpand` or `HomRunningSum` with no stage.
+
+It warns when the target puts each of the op's constants more than 10 bits (`MAX_TARGET_PRECISION_LOSS_BITS`) below
+its scale without a target: the constant's rounding error grows by the same factor. A constant takes the n-th root of
+the target's factor when n constants share it: the `stages_per_level` × levels masks of `HomExpand` and
+`HomRunningSum`, the two plaintexts of a `HomMatMul` whose implementation kind is `'masks'`, and one constant
+elsewhere (a polynomial's coefficients take all of it).
+
+A target below the input's `pt_scale` also lowers the output's precision, whatever the constant's scale: the same
+noise weighs more at a smaller scale.
 
 ### `with_modswitch=True` and net scale preservation
 
@@ -160,11 +214,17 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
 - `BV`:
   - uses `bv_gadget_bits`,
   - the chain has no special primes.
+  - The build raises `ValueError` when the whole chain exceeds the preset's `max_log_qp`.
 
 - `HYBRID`:
-  - The chain ends with special primes of 61 bits. Their number follows from the chain: it holds as many as a
-    key switch with a single digit can use, one per 61 bits of the chain plus one. At a ring dimension with a
-    128-bit security bound (`MAX_LOG_QP_128`) it holds no more than a single digit can use within that bound.
+  - A switch key holds the primes of the level it serves and its own special primes, and no key has more than the
+    preset's `max_log_qp` bits in all.
+  - The chain ends with special primes of 61 bits. Their number follows from the chain and `max_log_qp`: it holds
+    as many as a key switch with a single digit can use within `max_log_qp`, at most one per 61 bits of the chain
+    plus one.
+  - The build raises `ValueError` when the chain and the minimum number of special primes exceed `max_log_qp`.
+    A single 62-bit prime needs two special primes. A packed row such as `(62, 31)` holds two 31-bit primes,
+    so one special prime suffices for that row.
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
 
@@ -182,7 +242,7 @@ Two distinct quantities describe slot capacity:
 
 Leave `n_slots` unset to pack on the full ring. When the pipeline starts with a
 `HomRingSwitch`, the input is encrypted in the small ring, so unset means that
-ring's slots (1024 for the default `log_n_subring=11`), and a larger `n_slots`
+ring's slots (1024 for the default `subring_preset`, `N11_UNIFORM_TERNARY`), and a larger `n_slots`
 raises `ValueError`.
 
 `HomParams.n_slots` is the sub-ring of the primary encrypted input. Additional
@@ -241,10 +301,10 @@ starts on the base prime and restores six 30-bit levels per refresh.
 ```python
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 
 params = HomParams(
-    n=32768, n_slots=16384, sk_hw=1024, err_std=3.19,
+    preset=SecurityPreset.N15_HW1024, n_slots=16384,
     pt_scale=2**30, num_init_rows=0, low_accuracy_boot=True,
     full_q_list_precision=((60, 30),) * 3,
 )
@@ -319,7 +379,7 @@ To refresh 32,768 values, use an input shape of `(2, 16384)`.
 
 Keep `low_precision_boot` and `slim_boot` disabled. The standalone
 profile uses hybrid keys and CtS first. The builder checks the
-actual prime product against the 836-bit limit, including the two special
+actual prime product against the preset’s 851-bit limit, including the two special
 primes at full Q. The backend also checks each key with its selected special
 primes. The chain contains a pool of additional primes for use at lower
 levels. Build the client and backend with matching profile support

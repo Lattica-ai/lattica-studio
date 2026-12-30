@@ -31,9 +31,10 @@ from lattica_build.operators.ml.h_nj_conv import SUB, HomNjConv, NjLayout, bit_r
 from lattica_build.operators.polynomials.h_poly_eval_elementwise import HomPolyEvalElementwise
 from lattica_build.operators.shape.h_slice import HomSlice
 from lattica_build.params.bootstrapping_params import LOW_PRECISION
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 
-N = 2 ** 15
+PRESET = SecurityPreset.N15_HW1024
+N = 2 ** PRESET.log_n
 PT_SCALE = 2 ** 26
 # One word of two 26-bit primes. A bootstrap has 7 levels after EvalMod: a degree-12 ReLU (4), S1 in two levels and
 # the convolutions. They come from the chain's StC primes, this word and the 26-bit prime of LOW_PRECISION's base
@@ -72,6 +73,8 @@ CIFAR10_STD = (0.2023, 0.1994, 0.2010)
 CIFAR10_CLASSES = ('airplane', 'automobile', 'bird', 'cat', 'deer',
                    'dog', 'frog', 'horse', 'ship', 'truck')
 N_CLASSES = len(CIFAR10_CLASSES)
+N_TEST_IMAGES = 10_000
+PROBABILITY_TOLERANCE = 0.01   # max error of a decrypted class probability against the clear run
 
 
 @dataclass(frozen=True)
@@ -282,7 +285,7 @@ class Pipeline(PipelineWrapper):
         return pipeline
 
     def build_params(self):
-        return HomParams(full_q_list_precision=Q_LIST_PRECISION, n=N, pt_scale=PT_SCALE, sk_hw=1024, n_slots=N // 2,
+        return HomParams(full_q_list_precision=Q_LIST_PRECISION, preset=PRESET, pt_scale=PT_SCALE, n_slots=N // 2,
                          low_precision_boot=True, input_holds_stc_rows=True)
 
     @staticmethod
@@ -310,16 +313,16 @@ class Pipeline(PipelineWrapper):
         return LAYOUTS[1].pack(x_copies(image.transpose(-1, -2)))
 
     def _set_example_pt(self):
-        self._img, self._category = self.load_cifar_sample()
+        self._index = random.randrange(N_TEST_IMAGES)
+        self._img, self._category = self.load_cifar_sample(self._index)
         return self.pack_image(self._img)
 
     def verify_results(self, actual, expected):
-        # actual holds the class probabilities the client's post block computed
+        # Both hold the class probabilities the client's post block computes. The torch model's class is
+        # only printed, because the polynomial ReLU changes the class of about 1.5% of the test images.
         with torch.no_grad():
             model_logits = self._model(self.normalize(self._img).to(torch.float32).unsqueeze(0))[0]
-        fhe_category = CIFAR10_CLASSES[int(actual.argmax())]
-        model_category = CIFAR10_CLASSES[int(model_logits.argmax())]
-        print(f"[resnet20] image category: {self._category}   |   "
-              f"predicted (decrypted): {fhe_category}   |   (torch model): {model_category}")
-        assert fhe_category == model_category, (
-            f"FHE predicted {fhe_category}, the torch model {model_category}")
+        decrypted, clear, model = (CIFAR10_CLASSES[int(scores.argmax())] for scores in (actual, expected, model_logits))
+        print(f"[resnet20] image #{self._index} category: {self._category}   |   predicted (decrypted): {decrypted}   |   "
+              f"(clear run): {clear}   |   (torch model): {model}")
+        torch.testing.assert_close(actual, expected, rtol=0, atol=PROBABILITY_TOLERANCE)

@@ -67,12 +67,8 @@ BOOT_PARAMS_PER_N_SLOTS = {
 # The most terms the level-conserving first CtS level sums. A term is one diagonal of the first CtS factor, taken once
 # per rotation of the SubSum trace in a sparse bootstrap.
 LCR_MAX_TERMS = 192
-
-# The most bits of log QP any key may have for 128-bit security under a secret key of hamming weight 1024, by ring
-# dimension. The cheapest attack is the dual hybrid with a Meet-LWE guess (ePrint 2026/1060) that also tries the N
-# rotations x^i s of the secret (ePrint 2026/279, 2026/366): in the MATZOV cost model it crosses 128 bits at about 419
-# for 2**14, 838 for 2**15 and 1686 for 2**16, and each bound is below its crossing.
-MAX_LOG_QP_128 = {2 ** 14: 402, 2 ** 15: 836, 2 ** 16: 1683}
+# The level-conserving first CtS level's keys need special primes of more than this many bits in all.
+LCR_MIN_SPECIAL_BITS = 170
 SPECIAL_PRIME_BITS = 61
 
 
@@ -113,7 +109,7 @@ class BootPrecision:
 # second word's 33-bit one. The StC words there hold two primes just below 2**31 (62-bit rows) rather than 2**30,
 # so the StC has room for the bits the higher EvalMod exit leaves it.
 FULL_PRECISION = BootPrecision(eval_mod_scale=53, stc_scale=30, per_n_slots=BOOT_PARAMS_PER_N_SLOTS,
-                               lcr_min_special_bits=170, eval_mod_rows=((53,),) * 5 + ((62, 42), (62, 33)),
+                               lcr_min_special_bits=LCR_MIN_SPECIAL_BITS, eval_mod_rows=((53,),) * 5 + ((62, 42), (62, 33)),
                                double_angle_rows=((5, 6), (5,), (6,)), exit_stc_scale=31, sparse_secret_hw=32)
 
 # A lower-precision profile for bootstraps with an activation and the next linear layers inside, after EvalMod
@@ -204,10 +200,9 @@ class BootstrappingParams:
 
     @classmethod
     def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int,
-                        hybrid: bool, low_precision: bool = False, fused_levels: int = 0,
+                        hybrid: bool, full_q_list_precision, max_log_qp: int, low_precision: bool = False, fused_levels: int = 0,
                         pipeline_primes: int = 0, stc_primes: int | None = None,
-                        complex_slots: bool = False, low_accuracy: bool = False,
-                        pipeline_grid: tuple[tuple[int, ...], ...] = ()) -> "BootstrappingParams":
+                        complex_slots: bool = False, low_accuracy: bool = False) -> "BootstrappingParams":
         """The chain for bootstraps of these slot counts (each needs an entry in the profile's per_n_slots): as
         many CtS and StC levels as the deepest split, and CtS primes as wide as the widest need.
         A bootstrap with a shallower split skips the levels it does not use.
@@ -228,6 +223,9 @@ class BootstrappingParams:
         one CtS prime fewer and lcr_first_cts is set. The pipeline has one chain, so one bootstrap that cannot is
         enough to keep the prime. The conditions are:
         - the decomposition is hybrid (hybrid): the level's keys need special primes, which only such a chain has;
+        - the level's keys are within max_log_qp. They hold the whole level-conserving chain, the pipeline's rows
+          (full_q_list_precision) included, and the fewest special primes of more than the profile’s lcr_min_special_bits bits in
+          all;
         - the chain has at least two DFT levels, so that one CtS prime remains;
         - every slot count's split has all of the chain's DFT levels: a bootstrap with fewer uses only part of a chain
           row, and the level-conserving level's keys are generated on whole rows;
@@ -236,6 +234,7 @@ class BootstrappingParams:
 
         A SLIM chain gets the join word (slim_join) when a bootstrap takes complex slots (complex_slots) and every slot
         count is below n / 2, a proper subring: there EvalMod runs once, on the real and imaginary parts side by side."""
+        pipeline_grid = tuple(map(tuple, full_q_list_precision))
         slot_counts = list(slot_counts)
         if low_accuracy and (n != 32768 or not hybrid or fused_levels):
             raise ValueError("low_accuracy_boot requires N=32768, hybrid keys and standalone bootstraps")
@@ -259,9 +258,14 @@ class BootstrappingParams:
             trace_rotations = n // (2 * n_slots)
             if len(split) < dft_levels or 2 ** split[-1] * trace_rotations > LCR_MAX_TERMS:
                 return params
-        return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
+        lcr_params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True,
                    low_precision=low_precision, low_accuracy=low_accuracy, slim_join=slim_join, stc_primes=stc_primes,
                    pipeline_primes=pipeline_primes, pipeline_grid=pipeline_grid)
+        before, after = lcr_params.chain_sections()
+        sections = before + [("pipeline", full_q_list_precision)] + after
+        q_bits = sum(row[0] for _, q_list in sections for row in q_list)
+        special_bits = (profile.lcr_min_special_bits // SPECIAL_PRIME_BITS + 1) * SPECIAL_PRIME_BITS
+        return lcr_params if q_bits + special_bits <= max_log_qp else params
 
     @staticmethod
     def _n_slots_entry(n_slots: int, profile: BootPrecision) -> SlotCountParams:

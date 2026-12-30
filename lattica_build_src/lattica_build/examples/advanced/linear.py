@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.operators.ml.h_linear import HomLinear
-from lattica_build.params.params import DecompositionType, HomParams
+from lattica_build.params.params import DecompositionType, HomParams, SecurityPreset
 from lattica_build.base_classes.pipeline_wrapper import PipelineWrapper
 
 class Pipeline(PipelineWrapper):
@@ -27,7 +27,7 @@ class Pipeline(PipelineWrapper):
     def build_params(self) -> HomParams:
         """Create params with row/col precision structure for a tiny quickstart build."""
         return HomParams(
-            n=2 ** 14,
+            preset=SecurityPreset.N14_UNIFORM_TERNARY,
             full_q_list_precision=((61, 35), (55,), (61,)),
             pt_scale=2 ** 30,
             decomposition_type=DecompositionType.HYBRID,

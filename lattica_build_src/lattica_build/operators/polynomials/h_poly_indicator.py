@@ -22,6 +22,8 @@ class HomPolyIndicator(HomPolyEvalBase):
         tol: Coefficient trimming tolerance.
         plot: Whether to render approximation diagnostics.
         rows_budget: Optional allowed modulus rows for internal modswitch.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            are scaled so that the output lands on it.
     """
 
     def __init__(
@@ -33,6 +35,7 @@ class HomPolyIndicator(HomPolyEvalBase):
         tol: float = 1e-8,
         plot: bool = False,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         coefs = indicator_cheb_coeffs_packed(
             max=num_bins,
@@ -46,6 +49,7 @@ class HomPolyIndicator(HomPolyEvalBase):
             right=right,
             tol=tol,
             rows_budget=rows_budget,
+            target_output_scale=target_output_scale,
         )
 
 
@@ -60,6 +64,8 @@ class HomHermiteIndicator(HomPolyEvalBase):
         left: The first point, which no indicator selects.
         right: The last point.
         rows_budget: Optional allowed modulus rows for internal modswitch.
+        target_output_scale: Optional plaintext scale of the output: the coefficients
+            are scaled so that the output lands on it.
     """
 
     def __init__(
@@ -68,10 +74,12 @@ class HomHermiteIndicator(HomPolyEvalBase):
         left: float = 0,
         right: float = 1,
         rows_budget: Sequence[int] | None = None,
+        target_output_scale: int | None = None,
     ) -> None:
         super().__init__(
             coefs=hermite_indicator_cheb_coeffs(num_bins),
             left=left,
             right=right,
             rows_budget=rows_budget,
+            target_output_scale=target_output_scale,
         )

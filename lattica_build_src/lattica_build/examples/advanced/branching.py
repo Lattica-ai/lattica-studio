@@ -4,7 +4,7 @@ from lattica_build.base_classes.hom_op import HomOp
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.comparison.h_compare import HomCompare
-from lattica_build.params.params import DecompositionType, HomParams
+from lattica_build.params.params import DecompositionType, HomParams, SecurityPreset
 
 class BranchRejoinCompare(HomOp):
     """Compute compare(x**2, x - 0.2) to demonstrate branch/rejoin topology."""
@@ -26,7 +26,7 @@ class Pipeline(PipelineWrapper):
     def build_params(self) -> HomParams:
         """Create a compact params set suitable for a local branching quickstart build."""
         return HomParams(
-            n=2 ** 16,
+            preset=SecurityPreset.N16_UNIFORM_TERNARY,
             full_q_list_precision=((60, 30),) * 10,
             pt_scale=2 ** 30,
             decomposition_type=DecompositionType.HYBRID,

@@ -346,9 +346,14 @@ class HomomorphicPipeline:
         ring_switch_input = first_op is not None and first_op.OP_TYPE == HomOpType.RingSwitch
         if ring_switch_input:
             profile = bootstrap_precision(hom_params.low_precision_boot, hom_params.low_accuracy_boot)
+            subring_n = 2 ** first_op.subring_preset.log_n
+            if subring_n >= hom_params.n:
+                raise ValueError(
+                    f"HomRingSwitch requires an input ring (n={subring_n}) smaller than the destination ring "
+                    f"(n={hom_params.n}).")
             hom_params.ring_switch_params = HomParams(
                 full_q_list_precision=((profile.eval_mod_scale,),),
-                n=2 ** first_op.log_n_subring,
+                preset=first_op.subring_preset,
                 pt_scale=hom_params.pt_scale,
                 decomposition_type=DecompositionType.BV,
                 n_slots=None if hom_params.n_slots_is_default else hom_params.n_slots,
@@ -375,7 +380,7 @@ class HomomorphicPipeline:
                 low_accuracy=hom_params.low_accuracy_boot, hybrid=hom_params.decomposition_type == DecompositionType.HYBRID,
                 low_precision=hom_params.low_precision_boot, fused_levels=fused_levels,
                 pipeline_primes=sum(len(row) for row in hom_params.full_q_list_precision),
-                pipeline_grid=hom_params.full_q_list_precision,
+                full_q_list_precision=hom_params.full_q_list_precision, max_log_qp=hom_params.max_log_qp,
                 stc_primes=stc_primes, complex_slots=complex_slots)
         hom_params.mod_chain = ModulusChain(hom_params)
 

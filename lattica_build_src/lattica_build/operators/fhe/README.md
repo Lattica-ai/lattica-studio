@@ -19,7 +19,7 @@ This folder contains FHE lifecycle operators that change ciphertext state (level
   the maximum input scale without a rescale is `2**32`. Higher inputs need
   a spare prime. `target_output_scale` controls the output only.
 - `HomModSwitch` drops selected rows/columns from the active modulus chain and updates scale accordingly.
-- `HomRingSwitch` changes packing/ring context and refreshes level state.
+- `HomRingSwitch` changes packing/ring context and refreshes level state with an optional target output scale.
 - `HomFusedBootstrap` runs a per-channel activation after EvalMod, then `HomFusedSlotsToCoefs`'s tails: convolutions
   or per-channel scales of the activation's map, each output coefficient-encoded for the next bootstrap. The
   activation's coefficients take EvalMod's output, a sine of the value, so they hold the inverse sine. On a dense

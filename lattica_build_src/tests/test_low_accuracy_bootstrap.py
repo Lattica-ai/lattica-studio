@@ -10,11 +10,24 @@ from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
 from lattica_build.params.level_and_scale_tracing import ModulusChain
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
+
+
+def _reload(params):
+    from copy import copy
+    from lattica_build.params.bootstrapping_params import BootstrappingParams
+    data = params.to_dict()
+    loaded = copy(params)
+    loaded.boot_params = BootstrappingParams(
+        data["slim_boot"], dft_levels=data["boot_dft_levels"], cts_scale=data["boot_cts_scale"],
+        lcr_first_cts=data["boot_lcr_first_cts"], low_accuracy=data.get("low_accuracy_boot", False),
+        stc_primes=data["boot_stc_primes"], pipeline_grid=data["full_q_list_precision"],
+        pipeline_primes=sum(map(len, data["full_q_list_precision"])))
+    return loaded
 
 
 def _params(**changes):
-    options = dict(n=32768, sk_hw=1024, pt_scale=2**30, num_init_rows=0,
+    options = dict(preset=SecurityPreset.N15_HW1024, pt_scale=2**30, num_init_rows=0,
                    full_q_list_precision=((60, 30), (60, 30), (30,)),
                    low_accuracy_boot=True)
     return HomParams(**(options | changes))
@@ -30,7 +43,7 @@ def test_chain_and_round_trip(stc_primes, levels):
                             HomSumSlots(nb_cols=4096), Bootstrap()),
         input_shape=(16384,))
     pipeline.serialize(params)
-    loaded = HomParams.from_dict(params.to_dict())
+    loaded = _reload(params)
     boot = loaded.boot_params
     assert loaded.low_accuracy_boot and boot.low_accuracy and boot.lcr_first_cts
     assert boot.low_split == split_profile
@@ -62,7 +75,7 @@ def test_chain_and_round_trip(stc_primes, levels):
     assert sum(len(chain.factors_per_row[r]) for r in chain.section_rows["pipeline"]) == levels
     # Check the largest full-Q rotation basis, including the LCR primes.
     end = chain.section_rows["special_primes"][2 if split_profile else 1] + 1
-    assert math.prod(p for row in chain.factors_per_row[:end] for p in row) <= 2**836
+    assert math.prod(p for row in chain.factors_per_row[:end] for p in row) <= 2**params.max_log_qp
 
 
 @pytest.mark.parametrize("scale", [2**26, 2**30, 2**31, 2**32])
@@ -73,7 +86,7 @@ def test_fast_26_bit_chain(scale):
         hom=SequentialHomOp(Bootstrap(), *[HomConstMul((1,)) for _ in range(6)], Bootstrap()),
         input_shape=(16384,))
     pipeline.serialize(params)
-    loaded = HomParams.from_dict(params.to_dict())
+    loaded = _reload(params)
     boot = loaded.boot_params
     assert loaded.pt_scale == scale
     assert boot.fast26 and boot.short_prefix and boot.low_split
@@ -91,12 +104,11 @@ def test_fast_26_bit_chain(scale):
 @pytest.mark.parametrize("changes, message", [
     ({"boot_stc_primes": 2, "pt_scale": 2**26}, "six 26-bit"),
     ({"boot_stc_primes": 2, "full_q_list_precision": ((52, 26),) * 2}, "six 26-bit"),
-    ({"boot_stc_primes": 3, "full_q_list_precision": ((60, 30),) * 3}, "836"),
+    ({"boot_stc_primes": 3, "full_q_list_precision": ((60, 30),) * 3}, "max_log_qp=851"),
     ({"boot_stc_primes": 2, "pt_scale": 2**31}, "five or six 30-bit"),
     ({"boot_stc_primes": 2, "full_q_list_precision": ((30,),)}, "five or six 30-bit"),
-    ({"sk_hw": 512}, "1024"),
-    ({"err_std": 0}, "3.19"),
-    ({"n": 65536}, "32768"),
+    ({"preset": SecurityPreset.N15_HW192}, "1024"),
+    ({"preset": SecurityPreset.N16_HW1024}, "32768"),
     ({"n_slots": 128}, "128"),
     ({"slim_boot": True}, "CtS-first"),
     ({"low_accuracy_boot": 1}, "bool"),
@@ -123,9 +135,8 @@ def test_fast_input_limit_uses_current_scale_and_remaining_primes():
 
 
 def test_old_params_keep_standard_profile():
-    params = _params(n=65536, low_accuracy_boot=False)
+    params = _params(preset=SecurityPreset.N16_HW1024, low_accuracy_boot=False)
     HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,)).serialize(params)
-    data = params.to_dict()
-    data.pop("low_accuracy_boot", None)
-    boot = HomParams.from_dict(data).boot_params
+    assert "low_accuracy_boot" not in params.to_dict()
+    boot = _reload(params).boot_params
     assert not boot.low_accuracy and boot.q_base_precision == 53

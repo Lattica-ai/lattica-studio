@@ -3,7 +3,7 @@ from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.base_classes.hom_value import HomValue
 from lattica_build.operators.fhe.h_mod_switch import HomModSwitch
 from lattica_build.operators.polynomials.h_square import HomSquare
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 INPUT_SHAPE = (4,)
 
 class _ModSwitchPipeline(HomOp):
@@ -24,7 +24,7 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self) -> HomParams:
         return HomParams(
-            n=2 ** 13,
+            preset=SecurityPreset.N13_UNIFORM_TERNARY,
             full_q_list_precision=((60, 30),),
             pt_scale=2 ** 30,
         )

@@ -1,6 +1,7 @@
 """See `base_classes/README.md` for usage details."""
 
 import copy
+from decimal import Decimal
 from typing import Any
 import numpy as np
 import torch
@@ -207,6 +208,9 @@ def _to_json_serializable(v: Any) -> Any:
         return v.item()
     if isinstance(v, torch.Tensor):
         return v.tolist()
+    if isinstance(v, Decimal):
+        # a scale, with all its digits
+        return str(v)
     if isinstance(v, dict):
         return {k: _to_json_serializable(val) for k, val in v.items()}
     if isinstance(v, (list, tuple)):

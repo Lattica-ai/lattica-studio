@@ -121,6 +121,8 @@ class HomMuxConv(HomSlotConv):
     gap its stride opens, its channels in the skipped columns, which takes far fewer
     rotations; the convs after it take its row_gap. Needs a square stride and
     C_out = stride * C_in.
+    target_output_scale: optional plaintext scale of the output: the weight is scaled up
+    so that the output lands on it.
     """
 
     OP_TYPE = HomOpType.MuxConv
@@ -133,8 +135,8 @@ class HomMuxConv(HomSlotConv):
                  bias: bool = False,
                  row_gap: int = 1,
                  keep_gap: bool = False,
-                 groups: int = 1) -> None:
-        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups)
+                 groups: int = 1, target_output_scale: Optional[int] = None) -> None:
+        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias, groups, target_output_scale)
         self.row_gap = row_gap
         self.keep_gap = keep_gap
         if keep_gap and self.stride[0] != self.stride[1]:
@@ -165,3 +167,24 @@ class HomMuxConv(HomSlotConv):
         out = input.new_zeros((y.shape[0], output_layout.n_slots))
         out[:, output_layout.slot_map()] = y
         return out.reshape(*batch, out.shape[-1])
+
+
+class HomMuxConvBnFused(HomMuxConv):
+    """Mux convolution with BatchNorm fused into its weight and bias."""
+
+    def __init__(self, kernel_shape, image_hw,
+                 stride: Union[int, Tuple[int, int]] = (1, 1),
+                 padding: Union[int, Tuple[int, int]] = (0, 0),
+                 dilation: Union[int, Tuple[int, int]] = (1, 1),
+                 with_modswitch: bool = True,
+                 row_gap: int = 1,
+                 keep_gap: bool = False,
+                 target_output_scale: Optional[int] = None) -> None:
+        super().__init__(kernel_shape, image_hw, stride, padding, dilation, with_modswitch, bias=True,
+                         row_gap=row_gap, keep_gap=keep_gap, target_output_scale=target_output_scale)
+
+    def set_data(self, weight, bias, mean, var, gamma, beta, eps: float = 1e-5,
+                 delta: float = 1.0, **kwargs) -> "HomMuxConvBnFused":
+        """Fuse Conv+BN tensors into the conv's weight and bias; the arguments are
+        HomConvBnFused.set_data's."""
+        return super().set_data(*self._fold_batch_norm(weight, bias, mean, var, gamma, beta, eps, delta))

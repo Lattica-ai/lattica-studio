@@ -4,8 +4,8 @@ from lattica_build.operators.arithmetic.h_const_mul import HomConstMul
 from lattica_build.operators.composite.sequential import SequentialHomOp
 from lattica_build.operators.fhe.h_ring_switch import HomRingSwitch
 from lattica_build.operators.polynomials.h_square import HomSquare
-from lattica_build.params.params import HomParams
-LOG_N = 13
+from lattica_build.params.params import HomParams, SecurityPreset
+PRESET = SecurityPreset.N15_HW1024
 # The logical input period, which can be smaller than the slots of the
 # sub-ring the client encrypts in (HomRingSwitch's default, 2**11).
 N_SLOTS = 2 ** 5   # the fewest slots a bootstrap takes (BOOT_PARAMS_PER_N_SLOTS)
@@ -31,11 +31,10 @@ class Pipeline(PipelineWrapper):
     def build_params(self) -> HomParams:
         return HomParams(
             full_q_list_precision=((60, 30),),
-            n=2**LOG_N,
+            preset=PRESET,
             # The input repeats with period N_SLOTS across the sub-ring and the ring
             # HomRingSwitch switches up to, rather than filling n/2 slots.
             n_slots=N_SLOTS,
-            sk_hw=1024,
             pt_scale=INPUT_SCALE,
         )
 
