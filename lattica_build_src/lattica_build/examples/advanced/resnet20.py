@@ -17,13 +17,13 @@ from lattica_build.operators.ml.h_mux_conv import HomMuxConv, HomMuxConvBnFused,
 from lattica_build.operators.polynomials.h_poly_eval import HomPolyEval
 from lattica_build.operators.shape.h_slice import HomSlice
 from lattica_build.operators.slots.h_sum_slots import HomSumSlots
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 
-N = 2 ** 16
+PRESET = SecurityPreset.N16_HW1024
+N = 2 ** PRESET.log_n
 SUBRING_SLOTS = 2 ** 14                      # stem tile = 32*32*16 = 16384 < N/2
 PT_SCALE = 2 ** 30
 Q_LIST_PRECISION = ((60, 30),) * 3 + ((30,),)   # 7 levels after each bootstrap
-N_SPECIAL_PRIMES = 9
 RELU_DEG = 63                                # 6 levels on the tree; relu(6) + conv(1) = 7 exactly
 STEM_CHANNELS = 16                           # RGB (3) zero-padded up to 16 channels
 
@@ -227,10 +227,8 @@ class Pipeline(PipelineWrapper):
     def build_params(self):
         return HomParams(
             full_q_list_precision=Q_LIST_PRECISION,
-            n=N,
+            preset=PRESET,
             pt_scale=PT_SCALE,
-            sk_hw=1024,
-            num_special_primes=N_SPECIAL_PRIMES,
             n_slots=SUBRING_SLOTS,
         )
 

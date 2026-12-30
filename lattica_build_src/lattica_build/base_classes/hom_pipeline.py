@@ -341,9 +341,14 @@ class HomomorphicPipeline:
         first_op = leaves[0] if leaves else None
         ring_switch_input = first_op is not None and first_op.OP_TYPE == HomOpType.RingSwitch
         if ring_switch_input:
+            subring_n = 2 ** first_op.subring_preset.log_n
+            if subring_n >= hom_params.n:
+                raise ValueError(
+                    f"HomRingSwitch requires an input ring (n={subring_n}) smaller than the destination ring "
+                    f"(n={hom_params.n}).")
             hom_params.ring_switch_params = HomParams(
                 full_q_list_precision=((BootstrappingParams.get_q_base_precision(),),),
-                n=2 ** first_op.log_n_subring,
+                preset=first_op.subring_preset,
                 pt_scale=hom_params.pt_scale,
                 decomposition_type=DecompositionType.BV,
                 n_slots=None if hom_params.n_slots_is_default else hom_params.n_slots,
@@ -361,7 +366,8 @@ class HomomorphicPipeline:
             # from the inputs' (e.g. HomSumSlots, HomMuxConv)
             hom_params.boot_params = BootstrappingParams.for_slot_counts(
                 hom_params.slim_boot, self._bootstrap_slot_counts(hom_params), n=hom_params.n,
-                special_bits=sum(hom_params.ghs_keyswtich_scale_precision or ()))
+                hybrid=hom_params.decomposition_type == DecompositionType.HYBRID,
+                full_q_list_precision=hom_params.full_q_list_precision, max_log_qp=hom_params.max_log_qp)
         hom_params.mod_chain = ModulusChain(hom_params)
 
         tensors = {}

@@ -24,15 +24,12 @@ Main fields you will tune:
 
 | Field | Why it matters |
 | --- | --- |
-| `n` | Ring size; `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
+| `preset` | The ring size `n`, the secret key's Hamming weight and the size limit `max_log_qp`, chosen from `SecurityPreset` (see [Security presets](#security-presets)). `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
 | `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`; with a ring switch, the small ring's). |
 | `full_q_list_precision` | Level-budget blueprint (rows/cols structure). |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
-| `num_special_primes` | Required for `HYBRID`; must be `0` for `BV`. |
 | `bv_gadget_bits` | Gadget base bits for `BV`. |
-| `err_std` | Encryption noise standard deviation. |
-| `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
 | `num_init_rows` | Bootstrap-oriented starting-budget cap for the primary input: initialize fewer active rows up front when the input is expected to be bootstrapped later. The rows are counted from the bottom of the chain: a fresh ciphertext holds the last `num_init_rows` rows of `full_q_list_precision`, plus the bootstrap base (and the StC rows with `slim_boot`), so the stages before the bootstrap consume the last rows. `0` keeps only the bootstrap base: nothing before the bootstrap can rescale (e.g. `HomMul(with_modswitch=False)`), and its output scale must be at most twice the bootstrap's message scale. `None` keeps all the pipeline rows. |
 | `slim_boot` | Bootstrap StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. Default `False`. |
 
@@ -44,6 +41,36 @@ Fields populated during serialization:
 These are derived based on your graph (for example, when bootstrap or ring-switch ops appear).
 Real or complex bootstrapping is selected per operation from its traced input slot type,
 declared initially with `HomomorphicPipeline.input_is_complex`.
+
+## Security presets
+
+`preset` is one of the members of `SecurityPreset`. Each has 128-bit security with encryption errors of standard
+deviation 3.2, which is fixed. The bounds are estimated under Heuristic 2 of Tabitha Ogilvie,
+[On the Concrete Hardness Gap Between MLWE and LWE](https://eprint.iacr.org/2026/279), Cryptology ePrint Archive,
+Paper 2026/279.
+
+| Preset | Ring size `n` | Secret key | `max_log_qp` |
+| --- | --- | --- | --- |
+| `N11_UNIFORM_TERNARY` | 2^11 | uniform ternary | 53 |
+| `N12_UNIFORM_TERNARY` | 2^12 | uniform ternary | 106 |
+| `N13_UNIFORM_TERNARY` | 2^13 | uniform ternary | 214 |
+| `N14_UNIFORM_TERNARY` | 2^14 | uniform ternary | 430 |
+| `N15_UNIFORM_TERNARY` | 2^15 | uniform ternary | 868 |
+| `N15_HW1024` | 2^15 | Hamming weight 1024 | 851 |
+| `N15_HW192` | 2^15 | Hamming weight 192 | 736 |
+| `N16_UNIFORM_TERNARY` | 2^16 | uniform ternary | 1749 |
+| `N16_HW1024` | 2^16 | Hamming weight 1024 | 1707 |
+| `N16_HW192` | 2^16 | Hamming weight 192 | 1475 |
+
+`max_log_qp` is the most bits of QP a key or a ciphertext may have: the primes of a level together with the special
+primes of its switch key. A prime counts as its bit size rounded to the nearest integer. The build raises
+`ValueError` when the chain does not fit (see [Decomposition configuration](#decomposition-configuration)).
+
+`HomParams.n`, `sk_hw`, `max_log_qp` and `err_std` read these values. With a ring switch, the small ring has its
+own preset, which `HomRingSwitch` takes as `subring_preset` (`N11_UNIFORM_TERNARY` by default).
+
+`InsecureRing(log_n=..., sk_hw=..., max_log_qp=...)` takes a preset's place on a ring outside this table. It has no
+security guarantee and is meant for tests on toy rings only.
 
 ## Level budget: rows/cols model
 
@@ -181,14 +208,19 @@ Practical consequence: that optional step can preserve net `pt_scale` while stil
 `decomposition_type` chooses key-switch decomposition mode:
 
 - `BV`:
-  - `num_special_primes` must be `0`,
-  - uses `bv_gadget_bits`.
+  - uses `bv_gadget_bits`,
+  - the chain has no special primes.
+  - The build raises `ValueError` when the whole chain exceeds the preset's `max_log_qp`.
 
 - `HYBRID`:
-  - requires `num_special_primes > 0`,
-  - derives `g_base_bits` from special-prime count: the toolkit splits the ciphertext primes of the whole chain
-    into digits of at most `g_base_bits` bits, filled along the order the pipeline consumes them, and each key
-    switch uses only the special primes its own largest digit needs.
+  - A switch key holds the primes of the level it serves and its own special primes, and no key has more than the
+    preset's `max_log_qp` bits in all.
+  - The chain ends with special primes of 61 bits. Their number follows from the chain and `max_log_qp`: it holds
+    as many as a key switch with a single digit can use within `max_log_qp`, at most one per 61 bits of the chain
+    plus one.
+  - The build raises `ValueError` when the chain and the minimum number of special primes exceed `max_log_qp`.
+    A single 62-bit prime needs two special primes. A packed row such as `(62, 31)` holds two 31-bit primes,
+    so one special prime suffices for that row.
   - With a bootstrap the chain is in the order its rescales consume the primes (`BootstrappingParams.chain_sections`):
     CtS, EvalMod, StC, the pipeline's, then q0 (SLIM: the pipeline's before StC's).
 
@@ -206,7 +238,7 @@ Two distinct quantities describe slot capacity:
 
 Leave `n_slots` unset to pack on the full ring. When the pipeline starts with a
 `HomRingSwitch`, the input is encrypted in the small ring, so unset means that
-ring's slots (1024 for the default `log_n_subring=11`), and a larger `n_slots`
+ring's slots (1024 for the default `subring_preset`, `N11_UNIFORM_TERNARY`), and a larger `n_slots`
 raises `ValueError`.
 
 `HomParams.n_slots` is the sub-ring of the primary encrypted input. Additional

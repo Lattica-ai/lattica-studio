@@ -13,10 +13,10 @@ from lattica_build.operators.fhe.h_bootstrap import Bootstrap
 from lattica_build.operators.polynomials.h_poly_threshold import HomPolyThreshold
 from lattica_build.operators.shape.h_squeeze import HomSqueeze
 from lattica_build.operators.slots.h_rotate_sum import HomRotateSum
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 
 
-LOG_N = 16           # ring degree 2**LOG_N, i.e. 2**(LOG_N - 1) slots
+PRESET = SecurityPreset.N16_HW1024   # ring degree 2**16, i.e. 2**15 slots
 DEG = 127            # Chebyshev degree of the threshold comparator: 7 levels on the tree
 MARGIN = 0.04        # comparator don't-care band; entries closer than this may come out unordered
 # Value range of the inputs. Inputs must span < 1 so every comparator
@@ -28,7 +28,6 @@ SORT_TOLERANCE = 0.05        # max per-entry error against the true sort
 LOG_SCALE = 30
 BOOT_EVERY = 1
 Q_ROWS = 4
-SPECIAL_PRIMES = 6
 
 
 def _get_masks(array_len: int, k: int, j: int) -> list[torch.Tensor]:
@@ -103,7 +102,7 @@ class _BitonicSort(HomOp):
 class Pipeline(PipelineWrapper):
 
     def __init__(self, array_len: int = 1024) -> None:
-        max_len = 2 ** (LOG_N - 1)
+        max_len = 2 ** (PRESET.log_n - 1)
         if array_len <= 0 or array_len & (array_len - 1) or array_len > max_len:
             raise ValueError(f"array_len must be a power of two up to {max_len}, got {array_len}")
         self.array_len = array_len
@@ -126,11 +125,9 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self) -> HomParams:
         return HomParams(
-            n=2 ** LOG_N,
+            preset=PRESET,
             full_q_list_precision=Q_ROWS * ((LOG_SCALE * 2, LOG_SCALE),),
             pt_scale=2 ** LOG_SCALE,
-            sk_hw=1024,
-            num_special_primes=SPECIAL_PRIMES,
             n_slots=self.array_len,
         )
 

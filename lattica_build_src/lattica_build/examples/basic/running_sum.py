@@ -1,6 +1,6 @@
 from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
 from lattica_build.operators.slots.h_running_sum import HomRunningSum
-from lattica_build.params.params import HomParams
+from lattica_build.params.params import HomParams, SecurityPreset
 K = 8
 STAGE_SIZES = [4, 2]
 STAGES_PER_LEVEL = 2
@@ -21,8 +21,7 @@ class Pipeline(PipelineWrapper):
 
     def build_params(self) -> HomParams:
         return HomParams(
-            n=2 ** 13,
+            preset=SecurityPreset.N13_UNIFORM_TERNARY,
             full_q_list_precision=((60,), (60,)),
             pt_scale=2 ** 30,
-            num_special_primes=1,
         )

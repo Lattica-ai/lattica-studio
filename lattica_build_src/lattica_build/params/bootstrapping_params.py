@@ -81,6 +81,7 @@ BOOT_PARAMS_PER_N_SLOTS = {
 LCR_MAX_TERMS = 192
 # The level-conserving first CtS level's keys need special primes of more than this many bits in all.
 LCR_MIN_SPECIAL_BITS = 170
+SPECIAL_PRIME_BITS = 61
 # A level-conserving chain's EvalMod rows: the cosine's five, then two 62-bit words (WORD_LIMIT_BITS) for the three
 # double angles. Double angle i squares its input, of scale 2**s_(i-1), and drops primes of d_i bits, so
 # s_(i-1) = (s_i + d_i) / 2, back from s_3 = exit. Double angle 1 keeps its input's scale when d_1 is about s_0, some 46
@@ -114,8 +115,8 @@ class BootstrappingParams:
         return BOOT_CONFIGURATION['eval_mod_scale']
     
     @classmethod
-    def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int,
-                        special_bits: int = 0) -> "BootstrappingParams":
+    def for_slot_counts(cls, slim_boot: bool, slot_counts, n: int, hybrid: bool,
+                        full_q_list_precision, max_log_qp: int) -> "BootstrappingParams":
         """The chain for bootstraps of these slot counts (each needs a BOOT_PARAMS_PER_N_SLOTS entry): as
         many CtS and StC levels as the deepest split, and CtS primes as wide as the widest need.
         A bootstrap with a shallower split skips the levels it does not use.
@@ -126,7 +127,10 @@ class BootstrappingParams:
         When every bootstrap can run its first CtS DFT level level-conserving, which consumes no prime, the chain gets
         one CtS prime fewer and lcr_first_cts is set. The pipeline has one chain, so one bootstrap that cannot is
         enough to keep the prime. The conditions are:
-        - the special primes have more than LCR_MIN_SPECIAL_BITS bits in all (special_bits, which is 0 under BV);
+        - the decomposition is hybrid (hybrid): the level's keys need special primes, which only such a chain has;
+        - the level's keys are within max_log_qp. They hold the whole level-conserving chain, the pipeline's rows
+          (full_q_list_precision) included, and the fewest special primes of more than LCR_MIN_SPECIAL_BITS bits in
+          all;
         - the chain has at least two DFT levels, so that one CtS prime remains;
         - every slot count's split has all of the chain's DFT levels: a bootstrap with fewer uses only part of a chain
           row, and the level-conserving level's keys are generated on whole rows;
@@ -137,14 +141,19 @@ class BootstrappingParams:
         dft_levels = max(len(entry.dft_split) for entry in entries)
         cts_scale = max(entry.cts_scale for entry in entries)
         params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale)
-        if special_bits <= LCR_MIN_SPECIAL_BITS or dft_levels == 1:
+        if not hybrid or dft_levels == 1:
             return params
         for n_slots in slot_counts:
             split = params.dft_split(n_slots)
             trace_rotations = n // (2 * n_slots)
             if len(split) < dft_levels or 2 ** split[-1] * trace_rotations > LCR_MAX_TERMS:
                 return params
-        return cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True)
+        lcr_params = cls(slim_boot, dft_levels=dft_levels, cts_scale=cts_scale, lcr_first_cts=True)
+        before, after = lcr_params.chain_sections()
+        sections = before + [("pipeline", full_q_list_precision)] + after
+        q_bits = sum(row[0] for _, q_list in sections for row in q_list)
+        special_bits = (LCR_MIN_SPECIAL_BITS // SPECIAL_PRIME_BITS + 1) * SPECIAL_PRIME_BITS
+        return lcr_params if q_bits + special_bits <= max_log_qp else params
 
     @staticmethod
     def _n_slots_entry(n_slots: int) -> SlotCountParams:
