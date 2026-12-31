@@ -432,8 +432,9 @@ class BootstrappingParams:
             self.base_row_precision = (profile.base_host_bits + self.q_base_precision, self.q_base_precision)
         # The tree evaluates degree d in ceil(log2(d + 1)) levels: n levels fit degree 2^n - 1.
         # The cosine is even (in y = x - 1/(4K), evaluated through z = T_2(y)), so its top degree is 2^n - 2.
-        # Degree 2^n - 8 (24 at 5 levels) takes the same levels with fewer ciphertext products.
-        self.cosine_deg = 14 if low_accuracy else 2 ** self.n_cosine_levels - 8
+        # Portable EvalMod uses the generic even Chebyshev tree. Degree 26
+        # fits the existing five cosine levels, including on SLIM chains.
+        self.cosine_deg = 14 if low_accuracy else 26
         if self.low_split:
             self.cosine_deg = 12
         self.arcsine_deg = 2 ** self.n_arcsine_levels - 1   # 0 without an arcsine
