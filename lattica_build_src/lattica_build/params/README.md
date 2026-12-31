@@ -26,7 +26,7 @@ Main fields you will tune:
 | --- | --- |
 | `n` | Ring size; `internal_n = n // 2` is the derived physical slot count, and controls packing capacity and cost envelope. |
 | `n_slots` | Optional sub-ring slot count for the primary input (power of two). `None` means pack on the full ring (`internal_n`; with a ring switch, the small ring's). |
-| `full_q_list_precision` | Level-budget blueprint (rows/cols structure). |
+| `full_q_list_precision` | Level-budget blueprint. The low-accuracy profile supplies three rows by default. |
 | `pt_scale` | Default plaintext scale for the primary encrypted input. |
 | `decomposition_type` | Key-switch decomposition mode (`BV` or `HYBRID`). |
 | `num_special_primes` | Required for `HYBRID`; must be `0` for `BV`. |
@@ -35,6 +35,7 @@ Main fields you will tune:
 | `sk_hw` | Secret-key hamming weight (also used when bootstrapping params are created). |
 | `num_init_rows` | Bootstrap-oriented starting-budget cap for the primary input: initialize fewer active rows up front when the input is expected to be bootstrapped later. The rows are counted from the bottom of the chain: a fresh ciphertext holds the last `num_init_rows` rows of `full_q_list_precision`, plus the bootstrap base (and the StC rows with `slim_boot`), so the stages before the bootstrap consume the last rows. `0` keeps only the bootstrap base: nothing before the bootstrap can rescale (e.g. `HomMul(with_modswitch=False)`), and its output scale must be at most twice the bootstrap's message scale. `None` keeps all the pipeline rows. |
 | `slim_boot` | Bootstrap StC first, at the bottom of the chain, then ModRaise, CtS and EvalMod. Default `False`. |
+| `low_accuracy_boot` | Opt into the standalone, roughly 10-bit refresh for `n=32768`. Defaults to `False`. |
 
 Fields populated during serialization:
 - `boot_params`,
@@ -253,3 +254,59 @@ example.
 3. If level budget fails, adjust row/col layout and `rows_budget` placement.
 4. If scale compatibility fails (especially add/sub joins), adjust op-level scale controls.
 5. Re-run until both level and scale traces are stable for your target graph.
+
+
+## Choosing a bootstrap profile
+
+Use the same `Bootstrap()` operator throughout a pipeline. The
+`HomParams.low_accuracy_boot` flag selects one profile for the entire
+pipeline, including a refresh inside `HomRingSwitch`. Studio checks the
+destination ring when building or loading a pipeline with a refresh.
+
+| `low_accuracy_boot` | Required `n` | Approximate precision | Application levels after refresh |
+| --- | --- | --- | --- |
+| `False` (default) | `2**16` | 16 bits | Set by `full_q_list_precision` |
+| `True` | `2**15` | 10 bits | Set by `full_q_list_precision`, default six |
+
+```python
+from lattica_build.base_classes.hom_pipeline import HomomorphicPipeline
+from lattica_build.operators.fhe.h_bootstrap import Bootstrap
+from lattica_build.params.params import HomParams
+
+pipeline = HomomorphicPipeline(hom=Bootstrap(), input_shape=(16384,))
+params = HomParams(n=2**15, pt_scale=2**30, low_accuracy_boot=True, num_special_primes=4)
+pipeline.serialize(params)
+```
+
+The low-accuracy profile supports 4096, 8192 and 16384 slots at each
+refresh. It selects real or complex processing from the traced input.
+It requires the default CtS-first mode, HYBRID decomposition and
+`err_std=3.19`. It defaults to `sk_hw=1024`.
+
+Both profiles restore all the application rows in `full_q_list_precision`
+after every refresh. The low-accuracy profile defaults to
+`((52, 26),) * 3` for six levels. For eight levels with 30-bit rescale
+primes, use the following configuration.
+
+```python
+params = HomParams(
+    n=2**15, pt_scale=2**30, low_accuracy_boot=True, num_special_primes=4,
+    full_q_list_precision=((60, 30),) * 4,
+)
+```
+
+The low-accuracy builder keeps the application rows as specified. Larger
+lists can increase key size and latency. The profile needs at least two
+special primes.
+
+**The largest incoming scale supported without rescaling is `2**32`,
+inclusive.** Prefer `2**30` for more precision. Above the limit, keep one
+spare rescale prime available on entry so the backend can normalize the
+scale to approximately `2**26`. With only the base prime left, Studio
+rejects that input. The normalization must fit in one rescale.
+
+Each refresh preserves the incoming scale by default. You can set
+`Bootstrap(target_output_scale=2**34)` without spending another level.
+The next refresh checks its own incoming scale. Precision is approximate
+and can drop on repeated refreshes or inputs with a large nonzero mean.
+Regenerate keys and saved artifacts when changing profiles.

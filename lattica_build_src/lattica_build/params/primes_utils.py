@@ -37,7 +37,9 @@ def get_primes_from_precisions_list(full_q_list_precision):
             raise ValueError(f"A row holds at most {WORD_LIMIT_BITS} bits; got {tuple(row.tolist())}.")
         relative_precisions_needed = diffs.tolist() + [int(row[-1])]
         below = int(row[0]) == WORD_LIMIT_BITS
-        precisions += [(int(p), below) for p in relative_precisions_needed]
+        # The small factors in the packed EvalMod rows are available only
+        # in the below pool. Keep the usual choice for all larger primes.
+        precisions += [(int(p), below or int(p) < 26) for p in relative_precisions_needed]
 
     # Load pools: {"8": [...], "9": [...], ...}, keyed (bits, below); copy the lists so we can pop from them
     pools: dict[tuple[int, bool], list[int]] = {}

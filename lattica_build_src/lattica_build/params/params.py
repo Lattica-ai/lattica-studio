@@ -5,7 +5,9 @@ from numbers import Real
 from dataclasses import dataclass
 from typing import Any, Sequence, Tuple, Union
 
-from lattica_build.params.bootstrapping_params import BootstrappingParams
+from lattica_build.params.bootstrapping_params import (
+    BootstrappingParams, DEFAULT_LOW_ACCURACY_GRID, validate_bootstrap_ring,
+)
 
 QListNorm = Tuple[Tuple[int, ...], ...]
 QListInput = Sequence[Sequence[int]]
@@ -34,7 +36,7 @@ def resolve_n_slots(n_slots: int | None, internal_n: int) -> int:
 @dataclass(kw_only=True)
 class HomParams:
     n: int
-    full_q_list_precision: QListNorm
+    full_q_list_precision: QListNorm | None = None
     pt_scale: int
     err_std: float = 3.19
     sk_hw: int = 0
@@ -46,6 +48,8 @@ class HomParams:
     num_init_rows: int | None = None
     # Bootstrapping: StC first (slim) or last. Slot types come from the pipeline trace.
     slim_boot: bool = False
+    # Use the standalone, roughly 10-bit CtS-first bootstrap at N=32768.
+    low_accuracy_boot: bool = False
     n_slots: int | None = None
 
     @property
@@ -57,6 +61,16 @@ class HomParams:
         return self.boot_params is not None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.low_accuracy_boot, bool):
+            raise ValueError("low_accuracy_boot must be a bool")
+        if self.low_accuracy_boot:
+            validate_bootstrap_ring(self.n, True)
+            if self.full_q_list_precision is None:
+                self.full_q_list_precision = DEFAULT_LOW_ACCURACY_GRID
+            if self.sk_hw == 0:
+                self.sk_hw = 1024
+        elif self.full_q_list_precision is None:
+            raise ValueError("full_q_list_precision is required unless low_accuracy_boot=True")
         self.boot_params = None
         self.ring_switch_params = None
         # the pipeline rows in the order the pipeline consumes them, set by serialize from the level tracing
@@ -139,6 +153,7 @@ class HomParams:
             "bootstrapping": self.bootstrapping,
             "num_init_rows": self.num_init_rows,
             "slim_boot": self.slim_boot,
+            **({"low_accuracy_boot": True} if self.low_accuracy_boot else {}),
             "n_slots": self.n_slots,
             "consumption_order": self.consumption_order,
             # the chain BootstrappingParams.for_slot_counts chose, so from_dict rebuilds it
@@ -165,11 +180,13 @@ class HomParams:
                 d["num_special_primes"] = d.pop("g_base_bits") // 61
         d.pop("ghs_keyswtich_scale_precision", None)
 
+        if bootstrapping:
+            validate_bootstrap_ring(d["n"], d.get("low_accuracy_boot", False))
         params = cls(**d)
         if bootstrapping:
             params.boot_params = BootstrappingParams(
                 params.slim_boot, dft_levels=boot_dft_levels, cts_scale=boot_cts_scale,
-                lcr_first_cts=boot_lcr_first_cts)
+                low_accuracy=params.low_accuracy_boot, lcr_first_cts=boot_lcr_first_cts)
         if ring_switch_params is not None:
             params.ring_switch_params = cls.from_dict(ring_switch_params)
         params.consumption_order = consumption_order

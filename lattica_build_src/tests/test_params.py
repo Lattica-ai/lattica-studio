@@ -114,7 +114,7 @@ def test_custom_input_n_slots_is_an_int_from_serialization_on(custom_n_slots, ex
     (2 ** 16, {2 ** 14, 2 ** 13, 2 ** 12}, 3 * 61, True),     # sparse: 32 to 64 terms
     (2 ** 16, {2 ** 14, 2 ** 11}, 3 * 61, False),             # 2**11: 32 diagonals x 16 trace rotations
     (2 ** 16, {2 ** 15}, 2 * 61, False),                      # two special primes: the keys' noise is too large
-    (2 ** 13, {2 ** 12, 2 ** 11}, 3 * 61, False),             # few enough terms, but 2**11 has one DFT level fewer
+    (2 ** 16, {2 ** 12, 2 ** 11}, 3 * 61, False),             # 2**11 has one DFT level fewer
 ], ids=["full", "sparse", "too-sparse", "two-special-primes", "mixed-depths"])
 def test_lcr_first_cts_chain_drops_a_cts_prime_when_every_bootstrap_has_it(n, slot_counts, special_bits, lcr):
     """for_slot_counts drops one CtS prime only if the special primes are wide enough for the level-conserving first
@@ -262,7 +262,7 @@ OPS_WITH_TARGET_OUTPUT_SCALE = {
     'running_sum': (lambda target: HomRunningSum(k=8, target_output_scale=target), (32,), {}),
     'ring_switch': (
         lambda target: HomRingSwitch(target_output_scale=target), (3, 32),
-        {'n': 2 ** 13, 'full_q_list_precision': ((60, 30),), 'sk_hw': 1024, 'num_special_primes': 6}),
+        {'n': 2 ** 16, 'full_q_list_precision': ((60, 30),), 'sk_hw': 1024, 'num_special_primes': 6}),
 }
 
 
@@ -314,3 +314,9 @@ def test_target_output_scale_rejects_an_op_that_multiplies_by_no_constant():
     running_sum = HomRunningSum(cumsum_axis=0, target_output_scale=TARGET_OUTPUT_SCALE)
     with pytest.raises(ValueError, match="multiplies by no constant"):
         _traced_hom_input_and_output(running_sum, (2, 32), n_axis=1)
+
+
+@pytest.mark.parametrize("slim_boot", [False, True])
+def test_portable_cosine_schedule(slim_boot):
+    boot = BootstrappingParams(slim_boot, dft_levels=4, cts_scale=47)
+    assert (boot.cosine_deg, boot.n_cosine_levels, boot.n_double_angle) == (26, 5, 3)

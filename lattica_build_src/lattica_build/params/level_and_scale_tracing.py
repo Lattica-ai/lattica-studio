@@ -10,6 +10,7 @@ from lattica_build.base_classes.hom_value import HomValue
 from typing import Sequence, Tuple
 from decimal import Decimal
 
+from lattica_build.params.params import DecompositionType
 from lattica_build.params.primes_utils import get_primes_from_precisions_list
 
 
@@ -20,6 +21,12 @@ MAX_TARGET_PRECISION_LOSS_BITS = 10
 class ModulusChain():
 
     def __init__(self, hom_params):
+        boot = hom_params.boot_params
+        if boot is not None and boot.low_accuracy:
+            if (hom_params.n != 32768 or hom_params.sk_hw != 1024 or hom_params.err_std != 3.19
+                    or hom_params.decomposition_type != DecompositionType.HYBRID
+                    or not boot.lcr_first_cts):
+                raise ValueError("low_accuracy_boot requires N=32768, sk_hw=1024, err_std=3.19 and hybrid LCR keys")
         self._set_pipeline_sections(hom_params)
         self.post_init()
         # the absolute rows the level tracing drops, in order (apply_drop_config)
@@ -302,6 +309,8 @@ def infer_adjust_levels_and_scale(shaped_output: HomValue, input_2: HomValue) ->
 def infer_bootstrap(input, hom_params, target_output_scale=None):
     """The output of a bootstrap: a fresh ciphertext's active rows and cols, at the input's pt_scale, or at
     target_output_scale if it is a number."""
+    if hom_params.boot_params.low_accuracy:
+        hom_params.boot_params.prefix_target(input.pt_scale, sum(map(sum, input.active_cols)) > 1)
     mod_chain = hom_params.mod_chain
     rows = copy.deepcopy(mod_chain.section_rows["pipeline"])
     if hom_params.slim_boot:
