@@ -314,3 +314,9 @@ def test_target_output_scale_rejects_an_op_that_multiplies_by_no_constant():
     running_sum = HomRunningSum(cumsum_axis=0, target_output_scale=TARGET_OUTPUT_SCALE)
     with pytest.raises(ValueError, match="multiplies by no constant"):
         _traced_hom_input_and_output(running_sum, (2, 32), n_axis=1)
+
+
+@pytest.mark.parametrize("slim_boot", [False, True])
+def test_portable_cosine_schedule(slim_boot):
+    boot = BootstrappingParams(slim_boot, dft_levels=4, cts_scale=47)
+    assert (boot.cosine_deg, boot.n_cosine_levels, boot.n_double_angle) == (26, 5, 3)
